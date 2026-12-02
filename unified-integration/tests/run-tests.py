@@ -61,6 +61,7 @@ for mod in [
     "test_load_skills_coverage",
     "test_runtime_coverage",
     "test_gateway_regressions",
+    "test_gateway_cleanup",
     "test_plugin_cache_regressions",
     "test_ops_scripts_regressions",
     "test_ae_regressions",

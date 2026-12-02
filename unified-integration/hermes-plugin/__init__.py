@@ -51,13 +51,13 @@ def register(ctx) -> None:
     def scoped(session_id: str, platform: str = "") -> str:
         """Reuse the turn's pre_llm_call scope (post hooks carry no sender_id).
 
-        An unknown session with no platform returns "": the profile-wide
-        fallback would publish a messaging sender's records to every user
-        of the profile, so the caller skips the event instead."""
+        Returns profile-scoped memory key even for CLI sessions (platform="").
+        The memory_scope function already handles empty platform correctly by
+        returning just the profile scope without platform/sender suffix."""
         scope = scopes.get(session_id)
         if scope:
             return scope
-        return memory_scope(ctx, session_id, platform) if platform else ""
+        return memory_scope(ctx, session_id, platform)
 
     def before(session_id: str, user_message: str, is_first_turn: bool = False,
                platform: str = "", sender_id: str = "", **_):

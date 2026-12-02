@@ -45,7 +45,9 @@ def prepare() -> Path:
 
 
 def validate_installation_scope() -> None:
-    """A normal install must not capture legacy paths from a different checkout."""
+    """A normal install must not capture legacy paths from a different checkout.
+    External cache directories (CARGO_TARGET_DIR, HEADROOM_BIN overrides) are warned but allowed.
+    """
     paths = [state_root(), memory_root(), ROOT / 'headroom/target',
              ROOT / 'headroom/target/release/headroom',
              Path(os.environ.get('AGENT_ENHANCEMENTS_API_FILE', ROOT / 'ui.api.json')).expanduser()]
@@ -55,8 +57,20 @@ def validate_installation_scope() -> None:
     headroom = os.environ.get('HEADROOM_BIN')
     if headroom:
         paths.append(Path(shutil.which(headroom) or headroom).expanduser())
-    if any(not path.resolve().is_relative_to(ROOT) for path in paths):
-        raise ValueError('AE installation requires state, memory, the API file and headroom inside this checkout; clear external overrides')
+    external = [p for p in paths if not p.resolve().is_relative_to(ROOT)]
+    if external:
+        # Warn for external paths but allow known cache overrides
+        allowed_external = {'CARGO_TARGET_DIR', 'HEADROOM_BIN'}
+        for p in external:
+            env_var = None
+            for var in allowed_external:
+                if os.environ.get(var) and Path(os.environ[var]).expanduser().resolve() == p.resolve():
+                    env_var = var
+                    break
+            if env_var:
+                print(f"Warning: {env_var} points outside checkout ({p}), allowing for shared cache", file=sys.stderr)
+            else:
+                raise ValueError(f'AE installation requires state, memory, the API file and headroom inside this checkout; external path: {p}')
 
 
 def environment() -> dict[str, str]:

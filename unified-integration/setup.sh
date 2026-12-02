@@ -371,6 +371,101 @@ get_skill_category() {
     echo "$category"
 }
 
+# Infer category from tags when category is "general" or missing
+infer_category_from_tags() {
+    local category="$1"
+    local tags="$2"
+    local skill_file="$3"
+
+    # Only infer if category is general (default/fallback)
+    if [ "$category" != "general" ]; then
+        echo "$category"
+        return
+    fi
+
+    # Tag-based category inference
+    case "$tags" in
+        *security*|*pentest*|*threat*|*owasp*|*hardening*|*audit*|*vulnerab*)
+            echo "security"
+            return
+            ;;
+        *architect*|*design*|*system-design*|*scalab*|*pattern*)
+            echo "architecture"
+            return
+            ;;
+        *test*|*testing*|*qa*|*quality*|*coverage*|*mutation*|*flaky*)
+            echo "testing"
+            return
+            ;;
+        *refactor*|*restructur*|*clean-code*|*technical-debt*)
+            echo "refactoring"
+            return
+            ;;
+        *code-review*|*review*|*pr-review*|*pull-request*)
+            echo "code-review"
+            return
+            ;;
+        *document*|*docs*|*readme*|*markdown*|*technical-writ*)
+            echo "documentation"
+            return
+            ;;
+        *devops*|*ci*|*cd*|*deploy*|*kubernetes*|*docker*|*terraform*|*ansible*|*release*)
+            echo "devops"
+            return
+            ;;
+        *ml*|*machine-learning*|*ai*|*llm*|*prompt*|*embedding*|*rag*|*fine-tun*)
+            echo "ai-ml"
+            return
+            ;;
+        *productiv*|*planning*|*task*|*note*|*calendar*|*workflow*|*organi*|*personal*)
+            echo "productivity"
+            return
+            ;;
+    esac
+
+    # Try to infer from skill file path (source directory)
+    case "$skill_file" in
+        */security/*|*/pentest/*|*/threat/*|*/audit/*)
+            echo "security"
+            return
+            ;;
+        */architect/*|*/design/*|*/system-design/*)
+            echo "architecture"
+            return
+            ;;
+        */test/*|*/testing/*|*/qa/*)
+            echo "testing"
+            return
+            ;;
+        */refactor/*|*/restructur/*)
+            echo "refactoring"
+            return
+            ;;
+        */code-review/*|*/review/*)
+            echo "code-review"
+            return
+            ;;
+        */document/*|*/docs/*)
+            echo "documentation"
+            return
+            ;;
+        */devops/*|*/ci/*|*/cd/*|*/deploy/*|*/kubernetes/*|*/docker/*|*/terraform/*|*/ansible/*)
+            echo "devops"
+            return
+            ;;
+        */ml/*|*/ai/*|*/llm/*|*/prompt/*|*/embedding/*|*/rag/*)
+            echo "ai-ml"
+            return
+            ;;
+        */productiv/*|*/planning/*|*/task/*|*/note/*|*/calendar/*|*/workflow/*)
+            echo "productivity"
+            return
+            ;;
+    esac
+
+    echo "general"
+}
+
 # Get skill name from frontmatter
 get_skill_name() {
     local skill_file="$1"
@@ -420,6 +515,23 @@ get_skill_tools() {
     in_fm && in_tools && !/^[[:space:]]*-/ { in_tools = 0 }
     ' "$skill_file")
     echo "$tools"
+}
+
+# Normalize tool names to canonical agent names
+normalize_tool_name() {
+    local tool="$1"
+    case "$tool" in
+        claude|claude-code) echo "claude-code" ;;
+        codex|codex-cli)    echo "codex" ;;
+        cursor)             echo "cursor" ;;
+        gemini|gemini-cli)  echo "gemini-cli" ;;
+        opencode)           echo "opencode" ;;
+        copilot|gh-copilot) echo "copilot" ;;
+        windsurf)           echo "windsurf" ;;
+        kiro)               echo "kiro" ;;
+        hermes)             echo "hermes" ;;
+        *)                  echo "$tool" ;;  # Keep unknown for index, filtered later
+    esac
 }
 
 # Get skill risk from frontmatter
@@ -572,6 +684,9 @@ EOF
                         ;;
                 esac
 
+                # Infer better category from tags/path if still general
+                skill_category=$(infer_category_from_tags "$skill_category" "$skill_tags" "$skill_dir/SKILL.md")
+
                 # Sanitize skill name: it is used as a directory name, so it
                 # must not contain path separators (prevents escaping the
                 # target directory on copy).
@@ -601,9 +716,10 @@ EOF
                 # Only the canonical agent directories are populated.
                 while IFS= read -r tool; do
                     if [ -n "$tool" ]; then
-                        case "$tool" in
+                        normalized_tool=$(normalize_tool_name "$tool")
+                        case "$normalized_tool" in
                             claude-code|codex|cursor|gemini-cli|opencode|copilot|windsurf|kiro|hermes)
-                                agent_target_dir="$SKILLS_DIR/by-agent/$tool/$skill_name"
+                                agent_target_dir="$SKILLS_DIR/by-agent/$normalized_tool/$skill_name"
                                 mkdir -p "$(dirname "$agent_target_dir")"
                                 rm -rf "$agent_target_dir"
                                 if ! cp -r "$skill_dir" "$agent_target_dir"; then
@@ -659,6 +775,9 @@ EOF
                     ;;
             esac
 
+            # Infer better category from tags/path if still general
+            skill_category=$(infer_category_from_tags "$skill_category" "$skill_tags" "$skill_dir/SKILL.md")
+
             skill_name="${skill_name//\//-}"
             if [ -z "$skill_name" ] || [ "$skill_name" = "." ] || [ "$skill_name" = ".." ]; then
                 log_warn "Skipping skill with invalid name '${skill_name}' in $skill_dir"
@@ -673,9 +792,10 @@ EOF
 
                 while IFS= read -r tool; do
                     if [ -n "$tool" ]; then
-                        case "$tool" in
+                        normalized_tool=$(normalize_tool_name "$tool")
+                        case "$normalized_tool" in
                             claude-code|codex|cursor|gemini-cli|opencode|copilot|windsurf|kiro|hermes)
-                                agent_target_dir="$SKILLS_DIR/by-agent/$tool/$skill_name"
+                                agent_target_dir="$SKILLS_DIR/by-agent/$normalized_tool/$skill_name"
                                 mkdir -p "$(dirname "$agent_target_dir")"
                                 rm -rf "$agent_target_dir"
                                 if ! cp -r "$skill_dir" "$agent_target_dir"; then

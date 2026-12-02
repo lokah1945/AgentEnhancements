@@ -1,6 +1,7 @@
 name: agent-enhancements
 version: "1.0.0"
 description: Bounded local skill discovery and shared session notes.
+executable: hermes
 provides:
   hooks:
     - pre_llm_call

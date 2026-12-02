@@ -49,10 +49,14 @@ def lifecycle_hooks_missing(agent: str) -> list[str]:
     except (OSError, ValueError, AttributeError, TypeError):
         hooks = {}
     runtime = str(UI / "scripts/runtime.py")
+    runtime_venv = str(UI.parent / ".agentenhancements" / "runtime" / "venv" / "bin" / "python")
+    # Match either the direct runtime.py path or the venv python + runtime.py
+    def is_ae_hook(command: str) -> bool:
+        return runtime in command or (runtime_venv in command and "runtime.py" in command)
     missing = []
     for event in ("SessionStart", "UserPromptSubmit", "Stop"):
         groups = hooks.get(event, []) if isinstance(hooks, dict) else []
-        if not any(runtime in str(item.get("command", ""))
+        if not any(is_ae_hook(str(item.get("command", "")))
                    for group in groups if isinstance(group, dict)
                    for item in group.get("hooks", []) if isinstance(item, dict)):
             missing.append(event)

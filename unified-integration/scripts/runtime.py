@@ -140,28 +140,24 @@ def native_skill_targets() -> list[Path]:
     ]
 
 
-def observer_linked_in_host() -> bool | None:
+def observer_linked_in_host() -> bool:
     """True when a registry-owned task-observer symlink exists in a host.
 
-    Returns None only when no native target directory is present. That case is
-    NOT proof of a native skill: the catalog marks task-observer as a default
-    source even before ``link-skills.sh`` has created any link, so suppressing
-    the card from the catalog alone would silently remove observer context on a
-    fresh or partial install.
+    Returns False when no native target directory is present or when target
+    directories exist but task-observer is not linked. This conservative
+    approach ensures the observer context card is shown on fresh installs
+    (where it provides bootstrap paths) and only suppressed when the native
+    skill is actually linked and supplies its own context.
     """
     targets = native_skill_targets()
-    if not targets:
-        return None
     skills_dir = Path(
         os.environ.get("AGENT_SKILLS_DIR")
         or Path(__file__).resolve().parents[1] / "skills"
     ).expanduser().resolve()
     managed = str(skills_dir) + os.sep
-    saw_target = False
     for target in targets:
         if not target.is_dir():
             continue
-        saw_target = True
         link = target / "task-observer"
         if not link.is_symlink():
             continue
@@ -174,7 +170,7 @@ def observer_linked_in_host() -> bool | None:
         if (current.startswith(managed)
                 or "/unified-integration/skills/by-category/" in current):
             return True
-    return False if saw_target else None
+    return False
 
 
 def observer_context(agent: str) -> str:
@@ -195,8 +191,6 @@ def observer_context(agent: str) -> str:
     try:
         natively_linked = observer_linked_in_host()
     except (OSError, RuntimeError, ValueError):
-        natively_linked = False
-    if natively_linked is None:
         natively_linked = False
 
     try:

@@ -55,6 +55,23 @@ class GatewayTestCase(unittest.TestCase):
         self.api_file.write_text(json.dumps(self.config))
 
 
+class OrphanWatchdogTests(GatewayTestCase):
+    """The gateway must know when its owning host has gone away."""
+
+    def test_parent_gone_detects_reparented_gateway(self):
+        fake_proc = Path(tempfile.mkdtemp(prefix="ae-gateway-proc-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(fake_proc, ignore_errors=True))
+        folder = fake_proc / str(os.getpid())
+        folder.mkdir()
+        (folder / "stat").write_text(f"{os.getpid()} (python3) S 1 0 0 0 0 0\n")
+        gateway = self.gw.Gateway()
+        self.assertTrue(gateway.parent_gone(fake_proc))
+
+    def test_parent_gone_is_false_without_proc_support(self):
+        gateway = self.gw.Gateway()
+        self.assertFalse(gateway.parent_gone(Path("/no-such-proc")))
+
+
 class BundledLockTests(GatewayTestCase):
     """A cancelled call must keep its module locked until its thread ends."""
 

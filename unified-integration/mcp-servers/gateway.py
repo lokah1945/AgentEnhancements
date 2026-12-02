@@ -34,6 +34,7 @@ from mcp.server.stdio import stdio_server
 
 UI = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(UI / "scripts"))
+from gateway_cleanup import parent_alive
 from api_config import (
     BUILTINS,
     ROOT,
@@ -642,9 +643,25 @@ class Gateway:
                 "MCP execution failed. Verify input files and backend availability."
             )
 
+    def parent_gone(self, proc_root: Path | None = None) -> bool:
+        """True when procfs proves the spawning host has exited."""
+        root = proc_root or Path("/proc")
+        if not root.is_dir():
+            return False
+        return not parent_alive(root, os.getpid())
+
     async def watch(self) -> None:
         """Refresh automatically; notifications carry no credential material."""
+        tick = 0
         while True:
+            # Every ~15s, leave when the owning host is gone. A live host is
+            # never reaped, however long it has been running (otherwise a
+            # healthy Claude Code / Hermes session would be killed).
+            tick += 1
+            if tick % 30 == 0 and self.parent_gone():
+                print("[AgentEnhancements] gateway host exited; shutting down",
+                      file=sys.stderr)
+                os._exit(0)
             config, _ = read_config()
             await self.refresh(config)
             current = json.dumps(

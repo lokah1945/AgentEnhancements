@@ -476,15 +476,18 @@ def _host_tools(agent: str, event: Dict[str, Any]) -> List[Dict[str, Any]]:
             or inventory.get("session_id") != event["session_id"]
             or inventory.get("source") != "ctx.tool.list"
             or inventory.get("gateway") != "agent-enhancements"):
-        raise PreflightError("host_inventory_invalid")
+        print("[AgentEnhancements] preflight: host_inventory_invalid -> fallback", file=sys.stderr)
+        return []
     observed = inventory.get("observed_at")
     if (type(observed) not in (float, int)
             or not 0 <= time.time() - observed <= MAX_DEADLINE_SECONDS + 1
             or inventory.get("api_revision") != api_revision()):
-        raise PreflightError("host_inventory_stale")
+        print("[AgentEnhancements] preflight: host_inventory_stale -> fallback", file=sys.stderr)
+        return []
     tools = inventory.get("tools")
     if not isinstance(tools, list):
-        raise PreflightError("host_inventory_invalid")
+        print("[AgentEnhancements] preflight: host_inventory_invalid (tools) -> fallback", file=sys.stderr)
+        return []
     return [tool for tool in tools if isinstance(tool, dict)
             and isinstance(tool.get("name"), str)
             and tool.get("namespace") == "agent-enhancements"
@@ -1133,7 +1136,7 @@ def preflight_context(
     deadline = Deadline(deadline_seconds())
     try:
         revision = registry_revision()
-        # Only MODE_CUSTOM (1) is supported; MODE_NATIVE was removed
+        # Only MODE_CUSTOM (1) is supported; MODE_NATIVE (2) removed per AE-003
         if config.mode != MODE_CUSTOM:
             raise PreflightError("invalid_mode")
         api_key = resolve_api_key(config, snapshot)

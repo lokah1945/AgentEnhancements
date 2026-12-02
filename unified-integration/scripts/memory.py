@@ -86,11 +86,15 @@ class AgentMemory:
              metadata: Optional[Dict] = None, ttl_days: Optional[int] = None) -> None:
         """Save a memory.
 
-        ttl_days None never expires; a non-positive value stores an already
-        expired row. Raises ValueError when the expiry is not representable.
+        ttl_days None never expires; must be positive integer (1-36500).
+        Raises ValueError for non-positive or out-of-range values.
         """
         expires_at = None
         if ttl_days is not None:
+            if ttl_days <= 0:
+                raise ValueError(f"ttl_days must be positive, got {ttl_days}")
+            if ttl_days > TTL_DAYS_MAX:
+                raise ValueError(f"ttl_days exceeds maximum {TTL_DAYS_MAX}, got {ttl_days}")
             from datetime import timedelta
             try:
                 expiry = datetime.now(timezone.utc) + timedelta(days=ttl_days)

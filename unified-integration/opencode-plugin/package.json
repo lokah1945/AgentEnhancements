@@ -3,5 +3,12 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./index.js" }
+  "exports": { ".": "./index.js" },
+  "opencode": {
+    "id": "agentenhancements",
+    "name": "AgentEnhancements",
+    "description": "Unified skills, memory, and MCP gateway for OpenCode",
+    "hooks": ["prompt", "context", "experimental.idle"],
+    "entry": "./index.js"
+  }
 }

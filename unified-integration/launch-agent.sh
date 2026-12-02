@@ -13,8 +13,14 @@ fi
 UNIFIED_DIR="${AGENT_ENHANCEMENTS_UNIFIED_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 BASE_DIR="${AGENT_ENHANCEMENTS_BASE_DIR:-$(dirname "$UNIFIED_DIR")}"
 # Get isolated AE state environment from project_paths.py.
-# Graceful fallback: if project_paths.py fails, use minimal local env.
-state_env="$(python3 "$UNIFIED_DIR/scripts/project_paths.py" shell 2>/dev/null)" || {
+# Fail if project_paths.py reports an invalid state directory (relative, symlinked, etc.).
+state_env="$(python3 "$UNIFIED_DIR/scripts/project_paths.py" shell 2>&1)" || {
+    # Check if the error is about invalid state directory
+    if echo "$state_env" | grep -q -E "(must be absolute|symlinked AE state directory|AE installation requires)"; then
+        echo "Error: AE state environment unavailable - $state_env" >&2
+        exit 1
+    fi
+    # Other errors (e.g., missing project_paths.py) fall back to minimal local env
     echo "Warning: project_paths.py unavailable, using minimal local environment" >&2
     # Minimal fallback environment (matches project_paths.py defaults)
     export AGENT_ENHANCEMENTS_STATE_DIR="${AGENT_ENHANCEMENTS_STATE_DIR:-$BASE_DIR/.agentenhancements}"
@@ -39,7 +45,7 @@ state_env="$(python3 "$UNIFIED_DIR/scripts/project_paths.py" shell 2>/dev/null)"
     export TEMP="${TEMP:-$BASE_DIR/.agentenhancements/cache/tmp}"
 }
 # Use project_paths.py output if available (it sets AGENT_MEMORY_ROOT correctly)
-if [ -n "$state_env" ]; then
+if [ -n "$state_env" ] && ! echo "$state_env" | grep -q "^Error:"; then
     eval "$state_env"
 fi
 

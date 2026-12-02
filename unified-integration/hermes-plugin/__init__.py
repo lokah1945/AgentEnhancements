@@ -48,16 +48,19 @@ def register(ctx) -> None:
     """Register the public Hermes plugin hooks; never modify host approvals."""
     scopes: dict[str, str] = {}
 
-    def scoped(session_id: str, platform: str = "") -> str:
+    def scoped(session_id: str, platform: str = "") -> str | None:
         """Reuse the turn's pre_llm_call scope (post hooks carry no sender_id).
 
-        Returns profile-scoped memory key even for CLI sessions (platform="").
-        The memory_scope function already handles empty platform correctly by
-        returning just the profile scope without platform/sender suffix."""
-        scope = scopes.get(session_id)
-        if scope:
-            return scope
-        return memory_scope(ctx, session_id, platform)
+        For unknown sessions:
+        - If platform is provided, create a per-session scope (not profile-wide)
+        - If no platform, return None to avoid writing to shared profile scope
+        The memory_scope function handles platform correctly."""
+        if session_id in scopes:
+            return scopes[session_id]
+        if platform and platform != "cli":
+            # Unknown session but platform known: create per-session scope
+            return memory_scope(ctx, session_id, platform, f"session:{session_id}")
+        return None
 
     def before(session_id: str, user_message: str, is_first_turn: bool = False,
                platform: str = "", sender_id: str = "", **_):
@@ -79,7 +82,7 @@ def register(ctx) -> None:
                     memory_scope=scope)
 
     def tool(tool_name: str, session_id: str | None = None, **_) -> None:
-        scope = scoped(session_id) if session_id else ""
+        scope = scoped(session_id) if session_id else None
         if scope:
             runtime("PostToolUse", session_id, tool_name=tool_name, memory_scope=scope)
 

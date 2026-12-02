@@ -2149,24 +2149,77 @@ fi
 # variables take precedence.
 UNIFIED_DIR="${AGENT_ENHANCEMENTS_UNIFIED_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 BASE_DIR="${AGENT_ENHANCEMENTS_BASE_DIR:-$(dirname "$UNIFIED_DIR")}"
-# Assign first: under set -e, eval "$(failing command)" still returns 0 and
-# would launch the agent without the isolated AE state environment.
-state_env="$(python3 "$UNIFIED_DIR/scripts/project_paths.py" shell)" || {
-    echo "AE state environment unavailable; refusing to launch" >&2
-    exit 1
+# Get isolated AE state environment from project_paths.py.
+# Fail if project_paths.py reports an invalid state directory (relative, symlinked, etc.).
+state_env="$(python3 "$UNIFIED_DIR/scripts/project_paths.py" shell 2>&1)" || {
+    # Check if the error is about invalid state directory
+    if echo "$state_env" | grep -q -E "(must be absolute|symlinked AE state directory|AE installation requires)"; then
+        echo "Error: AE state environment unavailable - $state_env" >&2
+        exit 1
+    fi
+    # Other errors (e.g., missing project_paths.py) fall back to minimal local env
+    echo "Warning: project_paths.py unavailable, using minimal local environment" >&2
+    # Minimal fallback environment (matches project_paths.py defaults)
+    export AGENT_ENHANCEMENTS_STATE_DIR="${AGENT_ENHANCEMENTS_STATE_DIR:-$BASE_DIR/.agentenhancements}"
+    export AGENT_MEMORY_ROOT="${AGENT_MEMORY_ROOT:-$BASE_DIR/.agentenhancements/memory}"
+    export AGENT_ENHANCEMENTS_API_FILE="${AGENT_ENHANCEMENTS_API_FILE:-$BASE_DIR/ui.api.json}"
+    export TASK_OBSERVER_WORKSPACE="${TASK_OBSERVER_WORKSPACE:-$BASE_DIR/.agentenhancements/memory/task-observer}"
+    export HEADROOM_BIN="${HEADROOM_BIN:-$BASE_DIR/headroom/target/release/headroom}"
+    export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$BASE_DIR/.agentenhancements/cache}"
+    export UV_CACHE_DIR="${UV_CACHE_DIR:-$BASE_DIR/.agentenhancements/cache/uv}"
+    export PIP_CACHE_DIR="${PIP_CACHE_DIR:-$BASE_DIR/.agentenhancements/cache/pip}"
+    export TIKTOKEN_CACHE_DIR="${TIKTOKEN_CACHE_DIR:-$BASE_DIR/.agentenhancements/cache/tiktoken}"
+    export HF_HOME="${HF_HOME:-$BASE_DIR/.agentenhancements/cache/huggingface}"
+    export TORCH_HOME="${TORCH_HOME:-$BASE_DIR/.agentenhancements/cache/torch}"
+    export npm_config_cache="${npm_config_cache:-$BASE_DIR/.agentenhancements/cache/npm}"
+    export CARGO_HOME="${CARGO_HOME:-$BASE_DIR/.agentenhancements/cache/cargo}"
+    export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$BASE_DIR/headroom/target}"
+    export PUPPETEER_CACHE_DIR="${PUPPETEER_CACHE_DIR:-$BASE_DIR/.agentenhancements/cache/puppeteer}"
+    export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$BASE_DIR/.agentenhancements/cache/playwright}"
+    export PYTHONPYCACHEPREFIX="${PYTHONPYCACHEPREFIX:-}"
+    export TMPDIR="${TMPDIR:-$BASE_DIR/.agentenhancements/cache/tmp}"
+    export TMP="${TMP:-$BASE_DIR/.agentenhancements/cache/tmp}"
+    export TEMP="${TEMP:-$BASE_DIR/.agentenhancements/cache/tmp}"
 }
-eval "$state_env"
+# Use project_paths.py output if available (it sets AGENT_MEMORY_ROOT correctly)
+if [ -n "$state_env" ] && ! echo "$state_env" | grep -q "^Error:"; then
+    eval "$state_env"
+fi
 
-# Detected agents (written by setup.sh); pre-declared so the script also
-# works when the file is missing.
-AGENTS=()
-# shellcheck source=/dev/null
-source "$UNIFIED_DIR/config/detected-agents.sh" 2>/dev/null || true
+# Validate agent by checking if binary exists in PATH (dynamic detection).
+# This matches the 9 agents handled in the case statement below.
+agent_binary() {
+    case "$1" in
+        claude-code) echo "claude" ;;
+        codex)       echo "codex" ;;
+        opencode)    echo "opencode" ;;
+        cursor)      echo "cursor" ;;
+        gemini-cli)  echo "gemini" ;;
+        hermes)      echo "hermes" ;;
+        windsurf)    echo "windsurf" ;;
+        copilot)     echo "gh" ;;  # gh copilot extension
+        kiro)        echo "kiro" ;;
+        *)           echo "" ;;
+    esac
+}
 
-# Validate agent
-if [[ ! " ${AGENTS[*]:-} " =~  ${AGENT}  ]]; then
-    echo "Agent '$AGENT' not detected. Available: ${AGENTS[*]:-none}"
-    echo "Run $UNIFIED_DIR/setup.sh to (re)detect installed agents."
+binary=$(agent_binary "$AGENT")
+if [ -z "$binary" ]; then
+    echo "Unknown agent: $AGENT"
+    echo "Supported agents: claude-code, codex, opencode, cursor, gemini-cli, hermes, windsurf, copilot, kiro"
+    exit 1
+fi
+
+# Special check for copilot: needs gh + copilot extension
+if [ "$AGENT" = "copilot" ]; then
+    if ! command -v gh &> /dev/null || ! gh extension list 2>/dev/null | grep -q copilot; then
+        echo "Agent 'copilot' not available: requires 'gh' CLI with copilot extension"
+        echo "Run: gh extension install github/gh-copilot"
+        exit 1
+    fi
+elif ! command -v "$binary" &> /dev/null; then
+    echo "Agent '$AGENT' not found in PATH (binary: $binary)"
+    echo "Run $UNIFIED_DIR/setup.sh to (re)detect installed agents, or install $binary first."
     echo "Usage: $0 <agent> [args...]"
     exit 1
 fi
@@ -2178,8 +2231,7 @@ else
     echo "Warning: memory initializer not found at $UNIFIED_DIR/memory/init-memory.sh" >&2
 fi
 
-# Set environment variables
-export AGENT_MEMORY_ROOT="${AGENT_MEMORY_ROOT:-$BASE_DIR/.agentenhancements/memory}"
+# Set environment variables (AGENT_MEMORY_ROOT already set by project_paths.py)
 export AGENT_SKILLS_DIR="$UNIFIED_DIR/skills"
 export AGENT_COMPRESSION_CONFIG="$UNIFIED_DIR/compression/config.yaml"
 export AGENT_PROMPTS_DIR="$UNIFIED_DIR/prompts"
@@ -2202,6 +2254,7 @@ case "$AGENT" in
         exit 1
         ;;
 esac
+
 EOF
     chmod +x "$UNIFIED_DIR/launch-agent.sh"
 
@@ -2453,11 +2506,15 @@ class AgentMemory:
              metadata: Optional[Dict] = None, ttl_days: Optional[int] = None) -> None:
         """Save a memory.
 
-        ttl_days None never expires; a non-positive value stores an already
-        expired row. Raises ValueError when the expiry is not representable.
+        ttl_days None never expires; must be positive integer (1-36500).
+        Raises ValueError for non-positive or out-of-range values.
         """
         expires_at = None
         if ttl_days is not None:
+            if ttl_days <= 0:
+                raise ValueError(f"ttl_days must be positive, got {ttl_days}")
+            if ttl_days > TTL_DAYS_MAX:
+                raise ValueError(f"ttl_days exceeds maximum {TTL_DAYS_MAX}, got {ttl_days}")
             from datetime import timedelta
             try:
                 expiry = datetime.now(timezone.utc) + timedelta(days=ttl_days)
@@ -2646,6 +2703,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 EOF
     chmod +x "$UNIFIED_DIR/scripts/memory.py"
 

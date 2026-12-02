@@ -26,6 +26,7 @@ import tempfile
 import textwrap
 import types
 import unittest
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -489,8 +490,17 @@ class HandleSessionStartTests(_RuntimeCase):
         self.assertLessEqual(self.approx(out), self.rt.MAX_MEMORY)
 
     def test_expired_notes_are_purged_before_recall(self):
-        memory = sys.modules["memory"].AgentMemory(self.agent, str(self.project))
-        memory.save("stale", "old value", ttl_days=-1)
+        mem_mod = sys.modules["memory"]
+        memory = mem_mod.AgentMemory(self.agent, str(self.project))
+        # Insert expired memory directly (negative TTL is now rejected)
+        expires_at = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+        import sqlite3
+        with sqlite3.connect(mem_mod.DB_PATH) as conn:
+            conn.execute("""
+                INSERT OR REPLACE INTO memories
+                (agent, project, memory_type, key, value, metadata, updated_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?)
+            """, (memory.agent, memory.project, "session_context", "stale", "old value", None, expires_at))
         memory.save("fresh", "kept value", ttl_days=7)
         out = self.rt.handle(self.agent, self.event("SessionStart"))
         self.assertIn("- fresh: kept value", out)
@@ -667,8 +677,17 @@ class HandleToolAndStopTests(_RuntimeCase):
             self.assertTrue(path.resolve().is_relative_to(self.root))
 
     def test_unknown_event_only_runs_ttl_cleanup(self):
-        memory = sys.modules["memory"].AgentMemory("other-agent", "elsewhere")
-        memory.save("stale", "v", ttl_days=-1)
+        mem_mod = sys.modules["memory"]
+        memory = mem_mod.AgentMemory("other-agent", "elsewhere")
+        # Insert expired memory directly (negative TTL is now rejected)
+        expires_at = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+        import sqlite3
+        with sqlite3.connect(mem_mod.DB_PATH) as conn:
+            conn.execute("""
+                INSERT OR REPLACE INTO memories
+                (agent, project, memory_type, key, value, metadata, updated_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?)
+            """, (memory.agent, memory.project, "session_context", "stale", "v", None, expires_at))
         memory.save("live", "v", ttl_days=1)
         for name in ("Notification", "", None):
             self.assertEqual(self.rt.handle(self.agent, self.event(name)), "")

@@ -50,6 +50,17 @@ class _MemoryCase(unittest.TestCase):
     def store(self, agent="codex", project="proj-a"):
         return self.mod.AgentMemory(agent, project=project)
 
+    def _insert_expired(self, mem, key: str, value: str = "expired", memory_type: str = "session_context", ttl_days: int = -1):
+        """Insert a memory directly with past expiration for testing cleanup."""
+        from datetime import datetime, timezone, timedelta
+        expires_at = (datetime.now(timezone.utc) + timedelta(days=ttl_days)).strftime("%Y-%m-%d %H:%M:%S")
+        with sqlite3.connect(self.mod.DB_PATH) as conn:
+            conn.execute("""
+                INSERT OR REPLACE INTO memories
+                (agent, project, memory_type, key, value, metadata, updated_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?)
+            """, (mem.agent, mem.project, memory_type, key, value, None, expires_at))
+
     def rows(self, sql, params=()):
         with sqlite3.connect(self.mod.DB_PATH) as conn:
             return conn.execute(sql, params).fetchall()
@@ -250,8 +261,8 @@ class ListAndCleanupTests(_MemoryCase):
         self.store("other-agent").save("foreign", "v")
         self.store(project="other-proj").save("foreign2", "v")
         mem.save("live", "v", ttl_days=1)
-        mem.save("dead", "v", ttl_days=-1)
-        mem.save("dead-typed", "v", "project_context", ttl_days=-1)
+        self._insert_expired(mem, "dead")
+        self._insert_expired(mem, "dead-typed", "project_context")
         self.assertEqual([m["key"] for m in mem.list()], ["live"])
         self.assertEqual(mem.list("project_context"), [])
 
@@ -270,8 +281,8 @@ class ListAndCleanupTests(_MemoryCase):
     def test_cleanup_removes_only_expired_rows_across_all_scopes(self):
         a = self.store("codex")
         b = self.store("claude", "proj-z")
-        a.save("old", "v", ttl_days=-2)
-        b.save("old", "v", ttl_days=-2)
+        self._insert_expired(a, "old", ttl_days=-2)
+        self._insert_expired(b, "old", ttl_days=-2)
         a.save("fresh", "v", ttl_days=2)
         a.save("forever", "v")
         self.assertEqual(a.cleanup_expired(), 2)
@@ -477,9 +488,9 @@ class CliMainTests(_MemoryCase):
         self.assertEqual(self.cli("codex", "list"), (0, ""))
 
     def test_cleanup_reports_count(self):
-        # The CLI refuses non-positive TTLs; plant the expired row via the API.
-        self.mod.AgentMemory("codex", project=str(self.work.resolve())).save(
-            "gone", "v", ttl_days=-1)
+        # The CLI refuses non-positive TTLs; plant the expired row via direct DB insert.
+        mem = self.mod.AgentMemory("codex", project=str(self.work.resolve()))
+        self._insert_expired(mem, "gone")
         self.cli("codex", "save", "kept", "v")
         self.assertEqual(self.cli("codex", "cleanup"),
                          (0, "Cleaned up 1 expired memories\n"))

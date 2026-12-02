@@ -66,12 +66,12 @@ class IntegrationTreeTests(unittest.TestCase):
 
 
 class PreflightModeTests(unittest.TestCase):
-    """Schema and user docs must match the implemented 0/1 mode contract."""
+    """Schema and user docs must match the implemented 0/1/3 mode contract."""
 
     def test_schema_enum_matches_implemented_modes(self):
         schema = json.loads((UI / "config/ui.api.schema.json").read_text())
         mode = schema["properties"]["preflight"]["properties"]["mode"]
-        self.assertEqual(mode["enum"], [0, 1])
+        self.assertEqual(mode["enum"], [0, 1, 3])
 
     def test_example_config_has_no_mode_2(self):
         text = (UI / "config/ui.api.example.json").read_text(encoding="utf-8")
@@ -82,7 +82,7 @@ class PreflightModeTests(unittest.TestCase):
         self.assertNotIn("mode 2 (custom", read("README.md").lower())
         self.assertNotIn("optional preflight Mode 2", read("docs/API.md"))
         adaptive = read("docs/ADAPTIVE_PREFLIGHT.md")
-        self.assertIn("two implemented modes", adaptive)
+        self.assertIn("three implemented modes", adaptive)
         self.assertNotIn('"mode": 2', adaptive)
 
 
@@ -129,7 +129,7 @@ class ClaimTests(unittest.TestCase):
         text = " ".join(read("docs/CONFIGURATION.md").split())
         self.assertNotIn("Claude Code and Codex only", text)
         self.assertNotIn("mode1_native_selection_unavailable", text)
-        self.assertIn("mode_not_0_or_1", text)
+        self.assertIn("mode_not_0_1_or_3", text)
         self.assertIn("former host-native selection mode was removed", text)
         self.assertNotIn("**Variable:** `XDG_DATA_HOME`", text)
         self.assertNotIn("model-file overrides remain", text)

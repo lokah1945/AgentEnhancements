@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from datetime import datetime, timezone, timedelta
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from helpers import UI_DIR, load_module, run
@@ -21,6 +22,18 @@ class AgentMemoryTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def _insert_expired(self, key: str, value: str = "expired", memory_type: str = "session_context"):
+        """Insert a memory directly with past expiration for testing cleanup."""
+        from datetime import datetime, timezone, timedelta
+        expires_at = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+        import sqlite3
+        with sqlite3.connect(self.mod.DB_PATH) as conn:
+            conn.execute("""
+                INSERT OR REPLACE INTO memories
+                (agent, project, memory_type, key, value, metadata, updated_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?)
+            """, (self.mem.agent, self.mem.project, memory_type, key, value, None, expires_at))
 
     def test_save_and_load_roundtrip(self):
         self.mem.save("key1", "value1", "session_context")
@@ -53,11 +66,12 @@ class AgentMemoryTests(unittest.TestCase):
         self.assertEqual(only_project[0]["metadata"], {"source": "fixture"})
 
     def test_cleanup_expired_removes_ttl_memories(self):
-        self.mem.save("shortlived", "v", ttl_days=-1)
-        # ttl_days=-1 -> expiry timestamp is in the past
+        self._insert_expired("shortlived")
+        self.mem.save("fresh", "kept value", ttl_days=7)
         removed = self.mem.cleanup_expired()
         self.assertGreaterEqual(removed, 1)
         self.assertIsNone(self.mem.load("shortlived"))
+        self.assertEqual(self.mem.load("fresh"), "kept value")
 
 
 class MemoryCliTests(unittest.TestCase):
@@ -126,13 +140,21 @@ class MemoryCliTests(unittest.TestCase):
         self.assertIn("Not found: note", stdout)
 
     def test_cleanup_removes_expired_memories_and_keeps_active_ones(self):
-        # The CLI intentionally rejects non-positive TTLs; create the expired
-        # row through the Python API, which stores an already-expired row.
+        # The CLI rejects non-positive TTLs; create the expired row by
+        # directly inserting into the database with a past expiration.
         mod = load_module(
             "memory_expired_fixture", UI_DIR / "scripts" / "memory.py",
             env={"AGENT_MEMORY_ROOT": str(self.memory_root)})
-        mod.AgentMemory("claude-code", project=str(self.root.resolve())).save(
-            "expired", "stale", "project_context", ttl_days=-1)
+        mem = mod.AgentMemory("claude-code", project=str(self.root.resolve()))
+        # Insert expired memory directly
+        expires_at = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+        import sqlite3
+        with sqlite3.connect(mod.DB_PATH) as conn:
+            conn.execute("""
+                INSERT OR REPLACE INTO memories
+                (agent, project, memory_type, key, value, metadata, updated_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?)
+            """, (mem.agent, mem.project, "project_context", "expired", "stale", None, expires_at))
         self.run_cli("claude-code", "save", "active", "current", "project_context", "1")
         self.run_cli("claude-code", "load", "expired", "project_context", expected_status=1)
 

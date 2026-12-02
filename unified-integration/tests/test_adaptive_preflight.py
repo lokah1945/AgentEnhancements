@@ -265,9 +265,12 @@ class ModelConfigTests(PreflightTestCase):
     def test_mode_must_be_exact_integer(self):
         # Integer 2 is accepted by the stale JSON schema and old docs but
         # rejected by the runtime after AE-003; pin that fail-closed path.
-        for bad in ("true", '"0"', "2", '"2"', "2.0", "3", "-1", "null"):
+        # Mode 3 is now valid (local Ollama), so only 2 and other invalid values fail.
+        for bad in ("true", '"0"', "2", '"2"', "2.0", "-1", "null"):
             self._check(f'{{"mode": {bad}}}', 0,
-                        "mode_not_0_or_1")
+                        "mode_not_0_1_or_3")
+        # Mode 3 should be accepted
+        self._check('{"mode": 3, "provider": "ollama", "endpoint": "http://127.0.0.1:11434", "model": "functiongemma:270m"}', 3)
 
     def test_mode1_custom_field_validation(self):
         cases = [
@@ -309,6 +312,54 @@ class ModelConfigTests(PreflightTestCase):
         for bad in ('"lower_case"', '""', "7", '"WITH SPACE"'):
             self._check(base % bad, 0, "api_key_ref")
         self._check(base % '"CUSTOM_SELECTOR_KEY"', 1)
+
+    def test_mode3_custom_field_validation(self):
+        base = ('{"mode": 3, "provider": "ollama", "endpoint": "http://127.0.0.1:11434", '
+                '"model": "functiongemma:270m", "device": %s, "context_length": 1024, "max_output_tokens": 256}')
+        for bad in ('"gpuu"', '"invalid"', '""', "7"):
+            self._check(base % bad, 0, "device")
+        self._check(base % '"cpu"', 3)
+        self._check(base % '"gpu"', 3)
+        self._check(base % '"auto"', 3)
+
+        # context_length validation
+        base2 = ('{"mode": 3, "provider": "ollama", "endpoint": "http://127.0.0.1:11434", '
+                 '"model": "functiongemma:270m", "device": "cpu", "context_length": %s, "max_output_tokens": 256}')
+        for bad in ("255", "32769", '"invalid"', "null"):
+            self._check(base2 % bad, 0, "context_length")
+        self._check(base2 % "1024", 3)
+        self._check(base2 % "4096", 3)
+        self._check(base2 % "32768", 3)
+
+        # max_output_tokens validation
+        base3 = ('{"mode": 3, "provider": "ollama", "endpoint": "http://127.0.0.1:11434", '
+                 '"model": "functiongemma:270m", "device": "cpu", "context_length": 1024, "max_output_tokens": %s}')
+        for bad in ("63", "8193", '"invalid"', "null"):
+            self._check(base3 % bad, 0, "max_output_tokens")
+        self._check(base3 % "256", 3)
+        self._check(base3 % "512", 3)
+        self._check(base3 % "8192", 3)
+
+        # endpoint validation - must be localhost
+        bad_endpoints = [
+            '{"mode": 3, "endpoint": "https://evil.com", "model": "x"}',
+            '{"mode": 3, "endpoint": "http://192.168.1.1", "model": "x"}',
+            '{"mode": 3, "endpoint": "http://user:pass@127.0.0.1:11434", "model": "x"}',
+            '{"mode": 3, "endpoint": "ftp://127.0.0.1:11434", "model": "x"}',
+        ]
+        for content in bad_endpoints:
+            self._check(content, 0, "endpoint")
+        # Valid localhost endpoints
+        good_endpoints = [
+            '{"mode": 3, "endpoint": "http://127.0.0.1:11434", "model": "x"}',
+            '{"mode": 3, "endpoint": "https://localhost:11434", "model": "x"}',
+            '{"mode": 3, "endpoint": "http://[::1]:11434", "model": "x"}',
+        ]
+        for content in good_endpoints:
+            self._check(content, 3)
+
+        # model required
+        self._check('{"mode": 3, "endpoint": "http://127.0.0.1:11434"}', 0, "model")
 
     def test_mode_0_ignores_custom_fields(self):
         # Mode 0 ignores custom fields
@@ -631,9 +682,11 @@ class PackageResolutionTests(PreflightTestCase):
                        lambda e: e["ae_host_inventory"].update(api_revision="stale")):
             event = self.host_event()
             mutate(event)
-            with self.assertRaises(self.module.PreflightError):
-                self.module.build_package(self.select([
-                    {"id": "tool:ffmpeg-mcp/ffmpeg_probe"}]), agent="opencode", event=event)
+            package, unmet = self.module.build_package(self.select([
+                {"id": "tool:ffmpeg-mcp/ffmpeg_probe"}]), agent="opencode", event=event)
+            self.assertEqual(package, [])
+            self.assertEqual(len(unmet), 1)
+            self.assertIn("tool:ffmpeg-mcp/ffmpeg_probe", unmet[0])
 
     def test_wrong_namespace_server_prefix_or_schema_is_not_callable(self):
         for key, value in [("namespace", "other-gateway"), ("input_schema", None),

@@ -1,0 +1,23 @@
+{
+  "name": "cpu-default",
+  "description": "Default CPU-only profile for Mode 3 local LLM",
+  "provider": "ollama",
+  "endpoint": "http://127.0.0.1:11434",
+  "model": "functiongemma:270m",
+  "device": "cpu",
+  "context_length": 1024,
+  "max_output_tokens": 256,
+  "num_thread": 2,
+  "num_batch": 512,
+  "resource_limits": {
+    "target_ram_gb": 1,
+    "max_model_size_gb": 2,
+    "warn_if_exceeds_gb": 1
+  },
+  "options": {
+    "temperature": 0,
+    "top_p": 0.9,
+    "top_k": 40,
+    "repeat_penalty": 1.1
+  }
+}

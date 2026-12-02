@@ -135,14 +135,19 @@ the `preflight` section of the same private `ui.api.json`:
 
 ```json
 "preflight": {"mode": 0, "sdk": "", "endpoint": "", "model": "",
-              "api_key_ref": "PREFLIGHT_API_KEY"}
+              "api_key_ref": "PREFLIGHT_API_KEY",
+              "provider": "ollama", "device": "cpu",
+              "context_length": 1024, "max_output_tokens": 256}
 ```
 
 `0` (or a missing section) keeps the default discovery cards. `1` uses
 `endpoint` (HTTPS base URL), `sdk` (`openai` or `anthropic`), `model` and the
-key held in `api_keys[api_key_ref]` of this file. Custom fields are kept but
+key held in `api_keys[api_key_ref]` of this file. `3` uses a local Ollama
+instance (`endpoint` default `http://127.0.0.1:11434`, `model` default
+`functiongemma:270m`, `device` `cpu|gpu|auto`, `context_length`,
+`max_output_tokens`); no API key required. Custom fields are kept but
 unused on mode 0. The former host-native selection mode was removed in AE-003;
-`2` is rejected with `preflight_invalid:mode_not_0_or_1` and falls back to
+`2` is rejected with `preflight_invalid:mode_not_0_1_or_3` and falls back to
 mode 0. No environment variable, keyring, key file or `model.json` is a
 runtime key or settings source. Every failure falls back to the default cards
 for that turn with one stderr diagnosis line.

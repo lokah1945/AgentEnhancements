@@ -1,7 +1,7 @@
 ---
 title: Adaptive Preflight Capability Selection
-version: 1.3
-last_updated: 2026-11-25
+version: 1.4
+last_updated: 2026-12-02
 audience: users, maintainers
 ---
 
@@ -13,7 +13,7 @@ handler with fixtures). The runtime hook can now delegate capability
 selection to an isolated selector before the main agent's first
 inference, instead of only listing heuristic candidates.
 
-### Implementation status (AE-003, 2026-11-25)
+### Implementation status (AE-003, 2026-11-25; Mode 3 added 2026-12-02)
 
 **Deviation from CONTRACT §8.5.** CONTRACT §8.5 still specifies modes 0/1/2
 and has not been amended. Commit `095fc19d6e59ad22a04430108067b60f553a9fa5`
@@ -27,9 +27,13 @@ with diagnosis `preflight_invalid:mode_not_0_or_1`. No adapter supplies
 below mean today's Mode 1. A maintainer-approved CONTRACT amendment is pending
 under §10 and the End of Contract clause.
 
+**Mode 3 (Local LLM via Ollama) added 2026-12-02.** `VALID_MODES` is now `(0, 1, 3)`.
+Mode 3 uses a local Ollama instance for capability selection without requiring
+external API keys or network egress.
+
 ### Model
 
-One selector role, two implemented modes, one validated package:
+One selector role, three implemented modes, one validated package:
 
 - **Mode:** 0 - disabled (default)
   - **Who assigns:** The hook uses the existing loader.
@@ -41,8 +45,15 @@ One selector role, two implemented modes, one validated package:
   - **Model used by the selector:** The endpoint/sdk/model triple in the
     `ui.api.json` `preflight` section.
 
+- **Mode:** 3 - local LLM via Ollama
+  - **Who assigns:** The AE hook calls a local Ollama instance.
+  - **Model used by the selector:** The local model configured in
+    `ui.api.json` `preflight` section (default: `functiongemma:270m`).
+  - **Endpoint:** `http://127.0.0.1:11434` (default, localhost only).
+  - **No API key required.**
+
 - **Retired:** host-native selection (previously Mode 1) had no shipped
-  adapter and was removed in AE-003.
+  adapter and was removed in AE-003. Numeric mode 2 is rejected.
 
 The selector never executes anything and never sees history, tool
 payloads, memory, observations or credentials. Its input is the task
@@ -75,6 +86,18 @@ The `preflight` section of the private, ignored `<checkout>/ui.api.json`
   "sdk": "openai",
   "model": "provider/model-id",
   "api_key_ref": "PREFLIGHT_API_KEY"
+}
+```
+
+```json
+"preflight": {
+  "mode": 3,
+  "provider": "ollama",
+  "endpoint": "http://127.0.0.1:11434",
+  "model": "functiongemma:270m",
+  "device": "cpu",
+  "context_length": 1024,
+  "max_output_tokens": 256
 }
 ```
 

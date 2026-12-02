@@ -11,6 +11,9 @@ package (architecture review 2026-11-19, "Adaptive Preflight"):
           endpoint (ui.api.json "preflight") with a bounded, structured
           request. Historically labelled Mode 2 before AE-003 removed
           the non-functional host-native mode.
+  Mode 3  local LLM via Ollama - this module calls a local Ollama
+          instance (http://127.0.0.1:11434 by default) with a bounded,
+          structured request for intent extraction and capability ranking.
 
 The selector never executes anything. It returns typed registry IDs;
 AgentEnhancements resolves each ID to its canonical source, checks
@@ -30,6 +33,13 @@ Configuration: the "preflight" section of the private ui.api.json
                   "sdk": "openai",                      # or anthropic
                   "model": "provider/model-id",
                   "api_key_ref": "PREFLIGHT_API_KEY"}
+    "preflight": {"mode": 3,                            # local LLM via Ollama
+                  "provider": "ollama",
+                  "endpoint": "http://127.0.0.1:11434",
+                  "model": "functiongemma:270m",
+                  "device": "cpu",
+                  "context_length": 1024,
+                  "max_output_tokens": 256}
 
   The Mode 1 key is api_keys[api_key_ref] of the same file (first usable
   key in rotation order). No environment variable, keyring, key file or
@@ -70,7 +80,8 @@ REPO_ROOT = SCRIPT_DIR.parent.parent
 
 MODE_DISABLED = 0
 MODE_CUSTOM = 1
-VALID_MODES = (MODE_DISABLED, MODE_CUSTOM)
+MODE_LOCAL = 3
+VALID_MODES = (MODE_DISABLED, MODE_CUSTOM, MODE_LOCAL)
 VALID_SDKS = ("openai", "anthropic")
 
 #: Pilot deadline for the whole preflight phase (review 12): the host
@@ -240,12 +251,44 @@ class ModelConfig:
     sdk: str = ""
     model: str = ""
     api_key_ref: str = DEFAULT_KEY_REF
+    # Mode 3 (local Ollama) fields
+    provider: str = ""
+    device: str = "cpu"
+    context_length: int = 1024
+    max_output_tokens: int = 256
     #: non-empty when a requested mode was rejected and Mode 0 runs
     diagnosis: str = ""
 
     @property
     def requested_mode(self) -> int:
         return self.mode
+
+
+def _valid_ollama_endpoint(endpoint: str) -> bool:
+    """HTTP/HTTPS origin for local Ollama, no credentials, no fragment."""
+    try:
+        parts = urlsplit(endpoint)
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https"):
+        return False
+    if not bool(parts.netloc):
+        return False
+    if parts.username is not None or parts.password is not None:
+        return False
+    if parts.fragment:
+        return False
+    # Security: only allow localhost/loopback for Mode 3
+    host = parts.hostname or ""
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        try:
+            import ipaddress
+            ip = ipaddress.ip_address(host)
+            if not ip.is_loopback:
+                return False
+        except ValueError:
+            return False
+    return True
 
 
 def load_model_config(config: Optional[Dict[str, Any]] = None) -> ModelConfig:
@@ -262,12 +305,17 @@ def load_model_config(config: Optional[Dict[str, Any]] = None) -> ModelConfig:
     mode = doc.get("mode", MODE_DISABLED)
     # bool is an int subclass; the contract requires an exact integer.
     if type(mode) is not int or mode not in VALID_MODES:
-        return ModelConfig(diagnosis="preflight_invalid:mode_not_0_or_1")
+        return ModelConfig(diagnosis="preflight_invalid:mode_not_0_1_or_3")
 
     endpoint = doc.get("endpoint", "")
     sdk = doc.get("sdk", "")
     model = doc.get("model", "")
     key_ref = doc.get("api_key_ref", DEFAULT_KEY_REF)
+    provider = doc.get("provider", "")
+    device = doc.get("device", "cpu")
+    context_length = doc.get("context_length", 1024)
+    max_output_tokens = doc.get("max_output_tokens", 256)
+
     if mode == MODE_CUSTOM:
         if not isinstance(endpoint, str) or not _valid_endpoint(endpoint):
             return ModelConfig(diagnosis="mode1_settings_invalid:endpoint")
@@ -277,12 +325,31 @@ def load_model_config(config: Optional[Dict[str, Any]] = None) -> ModelConfig:
             return ModelConfig(diagnosis="mode1_settings_invalid:model")
         if not isinstance(key_ref, str) or not _api_config().REFERENCE_PATTERN.match(key_ref):
             return ModelConfig(diagnosis="mode1_settings_invalid:api_key_ref")
+    elif mode == MODE_LOCAL:
+        # Mode 3: Local Ollama
+        if provider and provider != "ollama":
+            return ModelConfig(diagnosis="mode3_settings_invalid:provider")
+        if not isinstance(endpoint, str) or not _valid_ollama_endpoint(endpoint):
+            return ModelConfig(diagnosis="mode3_settings_invalid:endpoint")
+        if not isinstance(model, str) or not model.strip():
+            return ModelConfig(diagnosis="mode3_settings_invalid:model")
+        if device not in ("cpu", "gpu", "auto"):
+            return ModelConfig(diagnosis="mode3_settings_invalid:device")
+        if not isinstance(context_length, int) or context_length < 256 or context_length > 32768:
+            return ModelConfig(diagnosis="mode3_settings_invalid:context_length")
+        if not isinstance(max_output_tokens, int) or max_output_tokens < 64 or max_output_tokens > 8192:
+            return ModelConfig(diagnosis="mode3_settings_invalid:max_output_tokens")
+
     return ModelConfig(
         mode=mode,
         endpoint=endpoint if isinstance(endpoint, str) else "",
         sdk=sdk if isinstance(sdk, str) else "",
         model=model.strip() if isinstance(model, str) else "",
         api_key_ref=key_ref if isinstance(key_ref, str) else DEFAULT_KEY_REF,
+        provider=provider if isinstance(provider, str) else "ollama",
+        device=device if isinstance(device, str) else "cpu",
+        context_length=context_length if isinstance(context_length, int) else 1024,
+        max_output_tokens=max_output_tokens if isinstance(max_output_tokens, int) else 256,
     )
 
 
@@ -982,15 +1049,53 @@ def call_anthropic_compatible(endpoint: str, api_key: str, model: str,
     return parse_json_payload(_extract_json_text(response))
 
 
+def call_ollama_compatible(endpoint: str, model: str, system: str, user: str,
+                           deadline: Deadline, config: ModelConfig) -> Any:
+    """Ollama Chat API at /api/chat. JSON enforced through prompt and
+    validated locally. No authentication required for local instance."""
+    url = endpoint.rstrip("/") + "/api/chat"
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system + " Output JSON only."},
+            {"role": "user", "content": user},
+        ],
+        "options": {
+            "temperature": 0,
+            "num_predict": config.max_output_tokens,
+            "num_ctx": config.context_length,
+        },
+        "stream": False,
+        "format": "json",
+    }
+    headers = {"Content-Type": "application/json"}
+    response = _post_json(url, headers, payload, deadline.timeout())
+    # Ollama returns: {"model": "...", "message": {"role": "assistant", "content": "..."}, "done": true}
+    if not isinstance(response, dict):
+        raise PreflightError("invalid_response_shape")
+    message = response.get("message")
+    if not isinstance(message, dict):
+        raise PreflightError("invalid_response_shape")
+    content = message.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise PreflightError("empty_response")
+    return parse_json_payload(content)
+
+
 def call_model(config: ModelConfig, system: str, user: str,
                deadline: Deadline, api_key: str) -> Any:
-    if config.sdk == "openai":
-        return call_openai_compatible(
-            config.endpoint, api_key, config.model, system, user, deadline)
-    if config.sdk == "anthropic":
-        return call_anthropic_compatible(
-            config.endpoint, api_key, config.model, system, user, deadline)
-    raise PreflightError("mode1_settings_invalid:sdk")
+    if config.mode == MODE_CUSTOM:
+        if config.sdk == "openai":
+            return call_openai_compatible(
+                config.endpoint, api_key, config.model, system, user, deadline)
+        if config.sdk == "anthropic":
+            return call_anthropic_compatible(
+                config.endpoint, api_key, config.model, system, user, deadline)
+        raise PreflightError("mode1_settings_invalid:sdk")
+    if config.mode == MODE_LOCAL:
+        return call_ollama_compatible(
+            config.endpoint, config.model, system, user, deadline, config)
+    raise PreflightError("invalid_mode")
 
 
 # ---------------------------------------------------------------------------
@@ -1085,6 +1190,42 @@ def run_custom_selection(prompt: str, config: ModelConfig,
     raise PreflightError("lookup_round_exceeded")  # unreachable guard
 
 
+def run_local_selection(prompt: str, config: ModelConfig,
+                        deadline: Deadline, *,
+                        snapshot: Optional[Dict[str, Any]] = None) -> Selection:
+    """Mode 3: Local Ollama - at most two inference rounds, bounded catalog reads,
+    every failure mapped to a PreflightError code."""
+    # The selector gets intent, never credentials embedded in a prompt. Redact
+    # before ranking/truncation so a credential cannot survive as a prefix or
+    # reappear on the optional lookup round.
+    redact = _api_config().redact
+    prompt = redact(prompt, snapshot)
+    prompt = prompt[:MAX_INTENT_CHARS]
+    registry = _registry()
+    candidates = registry.paged_search(prompt, limit=MAX_SEARCH_HINTS)
+    user = _round_one_user(prompt, candidates)
+    for round_no in range(MAX_INFERENCE_ROUNDS):
+        if deadline.expired:
+            raise PreflightError("timeout")
+        # No API key needed for local Ollama
+        payload = call_model(config, SELECTOR_SYSTEM, user, deadline, "")
+        if deadline.expired:
+            raise PreflightError("timeout")
+        selection = parse_selection(payload)
+        if selection.decision != "lookup":
+            return selection
+        if round_no == MAX_INFERENCE_ROUNDS - 1:
+            # A second lookup request cannot be served: unresolved.
+            raise PreflightError("lookup_round_exceeded")
+        lookups = []
+        for query in selection.queries:
+            if deadline.expired:
+                raise PreflightError("timeout")
+            lookups.append(registry.paged_search(query, limit=5))
+        user = _round_two_user(prompt, lookups)
+    raise PreflightError("lookup_round_exceeded")  # unreachable guard
+
+
 # ---------------------------------------------------------------------------
 # Orchestration: the single handler shared by every mode (review 10/16)
 # ---------------------------------------------------------------------------
@@ -1136,14 +1277,18 @@ def preflight_context(
     deadline = Deadline(deadline_seconds())
     try:
         revision = registry_revision()
-        # Only MODE_CUSTOM (1) is supported; MODE_NATIVE (2) removed per AE-003
-        if config.mode != MODE_CUSTOM:
+        # Mode 1 (custom) or Mode 3 (local Ollama)
+        if config.mode == MODE_CUSTOM:
+            api_key = resolve_api_key(config, snapshot)
+            if not api_key:
+                raise PreflightError("api_key_unavailable")
+            selection = run_custom_selection(prompt, config, deadline, api_key,
+                                             snapshot=snapshot)
+        elif config.mode == MODE_LOCAL:
+            # Mode 3: Local Ollama - no API key needed
+            selection = run_local_selection(prompt, config, deadline, snapshot=snapshot)
+        else:
             raise PreflightError("invalid_mode")
-        api_key = resolve_api_key(config, snapshot)
-        if not api_key:
-            raise PreflightError("api_key_unavailable")
-        selection = run_custom_selection(prompt, config, deadline, api_key,
-                                         snapshot=snapshot)
 
         if selection.decision == "abstain":
             return PreflightResult(
@@ -1219,6 +1364,13 @@ def status_report() -> Dict[str, Any]:
         if not report["api_key_present"]:
             report["effective_mode"] = MODE_DISABLED
             report["diagnosis"] = "api_key_unavailable"
+    elif config.mode == MODE_LOCAL and not config.diagnosis:
+        report["provider"] = config.provider
+        report["endpoint"] = config.endpoint
+        report["model"] = config.model
+        report["device"] = config.device
+        report["context_length"] = config.context_length
+        report["max_output_tokens"] = config.max_output_tokens
     return report
 
 
@@ -1233,6 +1385,8 @@ if __name__ == "__main__":  # pragma: no cover - subprocess and manual inspectio
     parser.add_argument("agent", choices=["claude-code", "codex", "opencode",
                                           "hermes"])
     parser.add_argument("prompt")
+    parser.add_argument("--mode", type=int, choices=[0, 1, 3], default=None,
+                        help="Override preflight mode (0=disabled, 1=custom, 3=local Ollama)")
     args = parser.parse_args()
     result = preflight_context(
         args.agent, args.prompt, {},

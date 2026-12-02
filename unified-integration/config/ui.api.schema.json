@@ -92,7 +92,8 @@
         "mode": {
           "enum": [
             0,
-            1
+            1,
+            3
           ]
         },
         "sdk": {
@@ -101,7 +102,7 @@
         },
         "endpoint": {
           "type": "string",
-          "description": "HTTPS origin/path without credentials (Mode 1; formerly Mode 2)"
+          "description": "HTTPS origin/path without credentials (Mode 1); HTTP/HTTPS localhost for Mode 3 (Ollama)"
         },
         "model": {
           "type": "string"
@@ -109,6 +110,27 @@
         "api_key_ref": {
           "type": "string",
           "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+        },
+        "provider": {
+          "type": "string",
+          "description": "Provider for Mode 3 (ollama)"
+        },
+        "device": {
+          "type": "string",
+          "enum": ["cpu", "gpu", "auto"],
+          "description": "Compute device for Mode 3"
+        },
+        "context_length": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 32768,
+          "description": "Context length for Mode 3"
+        },
+        "max_output_tokens": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 8192,
+          "description": "Max output tokens for Mode 3"
         }
       },
       "additionalProperties": true

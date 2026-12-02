@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "intent.schema.json",
+  "title": "Intent Extraction Schema",
+  "type": "object",
+  "properties": {
+    "primary_goal": {
+      "type": "string",
+      "description": "One-sentence summary of the primary goal"
+    },
+    "domain": {
+      "type": "string",
+      "description": "Category/domain of the task"
+    },
+    "capability_types": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["skill", "plugin", "mcp", "capability", "tool"]
+      },
+      "description": "Types of capabilities likely needed"
+    },
+    "constraints": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "Any constraints or special requirements"
+    }
+  },
+  "required": ["primary_goal", "domain"],
+  "additionalProperties": false
+}

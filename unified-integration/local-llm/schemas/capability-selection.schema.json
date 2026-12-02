@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "capability-selection.schema.json",
+  "title": "Capability Selection Schema",
+  "type": "object",
+  "properties": {
+    "decision": {
+      "type": "string",
+      "enum": ["selected", "abstain", "lookup", "unresolved"],
+      "description": "Selection decision"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(skill|plugin|mcp|capability|tool):[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)?$",
+            "description": "Typed registry ID"
+          },
+          "required": {
+            "type": "boolean",
+            "default": true,
+            "description": "Whether this capability is required"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 120,
+            "description": "Short reason for selection"
+          }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      }
+    },
+    "queries": {
+      "type": "array",
+      "maxItems": 4,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "description": "Focused catalog queries for lookup round"
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "Brief explanation of the decision"
+    }
+  },
+  "required": ["decision"],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {"properties": {"decision": {"const": "selected"}}},
+      "then": {"required": ["items"], "properties": {"items": {"minItems": 1}}}
+    },
+    {
+      "if": {"properties": {"decision": {"const": "lookup"}}},
+      "then": {"required": ["queries"], "properties": {"queries": {"minItems": 1}}}
+    },
+    {
+      "if": {"properties": {"decision": {"const": "unresolved"}}},
+      "then": {"required": ["reason"]}
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+# Local LLM runtime files - not committed
+# Model weights (managed by Ollama)
+*.gguf
+*.bin
+*.safetensors
+
+# Ollama model storage
+models/
+
+# Cache
+cache/
+*.cache
+
+# Fine-tuning outputs
+finetuning/datasets/
+finetuning/checkpoints/
+finetuning/adapters/
+finetuning/exports/
+
+# Training logs
+*.log
+training_logs/
+
+# Custom profiles (user-generated)
+profiles/custom/
+
+# Modelfile customizations (user-generated)
+modelfiles/custom/
+
+# Evaluation results
+eval_results/
+
+# Temporary files
+tmp/
+*.tmp

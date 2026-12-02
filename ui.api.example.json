@@ -1,0 +1,443 @@
+{
+  "$schema": "./unified-integration/config/ui.api.schema.json",
+  "version": 2,
+  "_help": {
+    "api_keys": "Credentials for AgentEnhancements MCP services and the adaptive preflight selector. Each reference is an array of keys, e.g. \"TAVILY_API_KEY\": [\"key-a\", \"key-b\"]. [] or blank strings mean not configured and hide dependent cloud tools, even when a host agent has an environment key. First-party adapters (search-mcp) rotate keys per request; external stdio servers receive the first key. Do not copy agent login/provider credentials here. Never commit this file.",
+    "connections": "MCP service endpoints, client IDs and model names only. OPENAI_BASE_URL applies to embeddings/vision MCP, not the agent's model provider, and includes /v1.",
+    "preflight": "Adaptive preflight: mode 0 (off, default), 1 (custom selector model), or 3 (local LLM via Ollama).\nMode 1 needs an HTTPS endpoint, sdk openai|anthropic, a model and a key in api_keys[api_key_ref].\nMode 3 uses a local Ollama instance (default http://127.0.0.1:11434) with model (default functiongemma:270m), device (cpu|gpu|auto), context_length, max_output_tokens. No API key required.\nCustom fields are ignored on mode 0. The former host-native mode was removed (AE-003); mode 2 is invalid and falls back to mode 0.",
+    "mcp": "Shared by any MCP-compatible agent. Built-in local tools start automatically; search-mcp appears when any_of its provider keys is set. External entries stay hidden until their required references and an installed command array are configured. Changes are watched by the MCP gateway."
+  },
+  "api_keys": {
+    "BING_IMAGE_API_KEY": [],
+    "ELEVENLABS_API_KEY": [],
+    "EXA_API_KEY": [],
+    "FIGMA_TOKEN": [],
+    "FIRECRAWL_API_KEY": [],
+    "GITHUB_TOKEN": [],
+    "GOOGLE_OAUTH_CLIENT_SECRET": [],
+    "HEYGEN_API_KEY": [],
+    "LINEAR_API_KEY": [],
+    "MICROSOFT_CLIENT_SECRET": [],
+    "NEO4J_PASSWORD": [],
+    "NEWSAPI_KEY": [],
+    "OPENAI_API_KEY": [],
+    "PREFLIGHT_API_KEY": [],
+    "SERPER_API_KEY": [],
+    "TAVILY_API_KEY": [],
+    "YOU_API_KEY": []
+  },
+  "connections": {
+    "GOOGLE_OAUTH_CLIENT_ID": "",
+    "LANGUAGE_TOOL_URL": "",
+    "MICROSOFT_CLIENT_ID": "",
+    "NEO4J_URI": "",
+    "NEO4J_USER": "",
+    "OPENAI_BASE_URL": "https://api.openai.com/v1",
+    "OPENAI_EMBEDDING_MODEL": "text-embedding-3-small",
+    "OPENAI_VISION_MODEL": "gpt-4o-mini",
+    "AGENT_BROWSER_PROFILE_DIR": "",
+    "AGENT_BROWSER_DEFAULT_BROWSER": "",
+    "AGENT_BROWSER_LOG_LEVEL": "",
+    "AGENT_BROWSER_CHROMIUM_PATH": ""
+  },
+  "preflight": {
+    "mode": 0,
+    "sdk": "",
+    "endpoint": "",
+    "model": "",
+    "api_key_ref": "PREFLIGHT_API_KEY",
+    "provider": "ollama",
+    "device": "cpu",
+    "context_length": 1024,
+    "max_output_tokens": 256
+  },
+  "_preflight_mode1_example": {
+    "mode": 1,
+    "sdk": "openai",
+    "endpoint": "https://openrouter.ai/api/v1",
+    "model": "openai/gpt-4o-mini",
+    "api_key_ref": "PREFLIGHT_API_KEY"
+  },
+  "_preflight_mode3_example": {
+    "mode": 3,
+    "provider": "ollama",
+    "endpoint": "http://127.0.0.1:11434",
+    "model": "functiongemma:270m",
+    "device": "cpu",
+    "context_length": 1024,
+    "max_output_tokens": 256
+  },
+  "_preflight_mode3_note": "Mode 3 uses local Ollama for capability selection. Default model functiongemma:270m is optimized for function calling. Ollama must be installed and running. No API key required.",
+  "_preflight_mode1_note": "Mode 1 is the custom endpoint selector (previously labelled Mode 2). Host-native selection was removed in AE-003. Configure mode 0, 1, or 3; mode 2 is rejected.",
+  "mcp": {
+    "serper-mcp": {
+      "enabled": true,
+      "required": [
+        "SERPER_API_KEY"
+      ],
+      "optional": [],
+      "command": [],
+      "env": {
+        "SERPER_API_KEY": "SERPER_API_KEY"
+      },
+      "note": "Catalog entry only. No verified upstream MCP package; the previous npx package name is unpublished. Use search-mcp (provider serper) or configure a verified installed command."
+    },
+    "you-mcp": {
+      "enabled": true,
+      "required": [
+        "YOU_API_KEY"
+      ],
+      "optional": [],
+      "command": [],
+      "env": {
+        "YOU_API_KEY": "YOU_API_KEY"
+      },
+      "note": "Catalog entry only. No verified upstream MCP package; the previous npx package name is unpublished/nonexistent. Use search-mcp (You.com adapter) or configure a verified installed command."
+    },
+    "tavily-mcp": {
+      "enabled": true,
+      "required": [
+        "TAVILY_API_KEY"
+      ],
+      "optional": [],
+      "command": [],
+      "env": {
+        "TAVILY_API_KEY": "TAVILY_API_KEY"
+      }
+    },
+    "exa-mcp": {
+      "enabled": true,
+      "required": [
+        "EXA_API_KEY"
+      ],
+      "optional": [],
+      "command": [],
+      "env": {
+        "EXA_API_KEY": "EXA_API_KEY"
+      }
+    },
+    "firecrawl-mcp": {
+      "enabled": true,
+      "required": [
+        "FIRECRAWL_API_KEY"
+      ],
+      "optional": [],
+      "command": [],
+      "env": {
+        "FIRECRAWL_API_KEY": "FIRECRAWL_API_KEY"
+      }
+    },
+    "neo4j-mcp": {
+      "enabled": true,
+      "required": [
+        "NEO4J_URI",
+        "NEO4J_USER",
+        "NEO4J_PASSWORD"
+      ],
+      "optional": [],
+      "command": [],
+      "env": {
+        "NEO4J_URI": "NEO4J_URI",
+        "NEO4J_USER": "NEO4J_USER",
+        "NEO4J_PASSWORD": "NEO4J_PASSWORD"
+      }
+    },
+    "graphrag-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": []
+    },
+    "embeddings-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": [
+        "OPENAI_API_KEY"
+      ]
+    },
+    "browser-tools-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": [],
+      "command": [],
+      "env": {}
+    },
+    "lighthouse-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": [],
+      "command": [],
+      "env": {}
+    },
+    "pa11y-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": [],
+      "command": [],
+      "env": {}
+    },
+    "figma-mcp": {
+      "enabled": true,
+      "required": [
+        "FIGMA_TOKEN"
+      ],
+      "optional": [],
+      "command": [],
+      "env": {
+        "FIGMA_TOKEN": "FIGMA_TOKEN"
+      }
+    },
+    "storybook-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": [],
+      "command": [],
+      "env": {}
+    },
+    "mermaid-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": [],
+      "command": [],
+      "env": {}
+    },
+    "excalidraw-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": [],
+      "command": [],
+      "env": {}
+    },
+    "google-slides-mcp": {
+      "enabled": true,
+      "required": [
+        "GOOGLE_OAUTH_CLIENT_ID",
+        "GOOGLE_OAUTH_CLIENT_SECRET"
+      ],
+      "optional": [],
+      "command": [],
+      "env": {
+        "GOOGLE_OAUTH_CLIENT_ID": "GOOGLE_OAUTH_CLIENT_ID",
+        "GOOGLE_OAUTH_CLIENT_SECRET": "GOOGLE_OAUTH_CLIENT_SECRET"
+      },
+      "note": "Catalog entry only. Client ID/secret alone are not completed OAuth authorization; install and authorize the chosen implementation before setting command."
+    },
+    "office-mcp": {
+      "enabled": true,
+      "required": [
+        "MICROSOFT_CLIENT_ID",
+        "MICROSOFT_CLIENT_SECRET"
+      ],
+      "optional": [],
+      "command": [],
+      "env": {
+        "MICROSOFT_CLIENT_ID": "MICROSOFT_CLIENT_ID",
+        "MICROSOFT_CLIENT_SECRET": "MICROSOFT_CLIENT_SECRET"
+      },
+      "note": "Catalog entry only. Client ID/secret alone are not completed OAuth authorization; install and authorize the chosen implementation before setting command."
+    },
+    "image-search-mcp": {
+      "enabled": true,
+      "required": [
+        "BING_IMAGE_API_KEY"
+      ],
+      "optional": [],
+      "command": [],
+      "env": {
+        "BING_IMAGE_API_KEY": "BING_IMAGE_API_KEY"
+      }
+    },
+    "ffmpeg-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": []
+    },
+    "video-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": []
+    },
+    "heygen-mcp": {
+      "enabled": true,
+      "required": [
+        "HEYGEN_API_KEY"
+      ],
+      "optional": [],
+      "command": [],
+      "env": {
+        "HEYGEN_API_KEY": "HEYGEN_API_KEY"
+      }
+    },
+    "elevenlabs-mcp": {
+      "enabled": true,
+      "required": [
+        "ELEVENLABS_API_KEY"
+      ],
+      "optional": [],
+      "command": [],
+      "env": {
+        "ELEVENLABS_API_KEY": "ELEVENLABS_API_KEY"
+      }
+    },
+    "typescript-language-server-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": [],
+      "command": [],
+      "env": {}
+    },
+    "eslint-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": [],
+      "command": [],
+      "env": {}
+    },
+    "jupyter-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": [],
+      "command": [],
+      "env": {}
+    },
+    "python-repl-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": [],
+      "command": [],
+      "env": {}
+    },
+    "memory-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": [],
+      "command": [],
+      "env": {}
+    },
+    "task-router-mcp": {
+      "enabled": false,
+      "required": [],
+      "optional": [],
+      "note": "Opt-in: executes arbitrary bash/python payloads with user privileges (docs/SAFETY.md). Set enabled=true to expose it to the model."
+    },
+    "github-issues-mcp": {
+      "enabled": true,
+      "required": [
+        "GITHUB_TOKEN"
+      ],
+      "optional": [],
+      "command": [],
+      "env": {
+        "GITHUB_TOKEN": "GITHUB_TOKEN"
+      }
+    },
+    "linear-mcp": {
+      "enabled": true,
+      "required": [
+        "LINEAR_API_KEY"
+      ],
+      "optional": [],
+      "command": [],
+      "env": {
+        "LINEAR_API_KEY": "LINEAR_API_KEY"
+      }
+    },
+    "wikipedia-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": [],
+      "command": [],
+      "env": {}
+    },
+    "arxiv-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": []
+    },
+    "newsapi-mcp": {
+      "enabled": true,
+      "required": [
+        "NEWSAPI_KEY"
+      ],
+      "optional": [],
+      "command": [],
+      "env": {
+        "NEWSAPI_KEY": "NEWSAPI_KEY"
+      }
+    },
+    "google-news-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": []
+    },
+    "filesystem-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": [],
+      "command": [],
+      "env": {}
+    },
+    "pdf-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": [],
+      "command": [],
+      "env": {}
+    },
+    "vision-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": [
+        "OPENAI_API_KEY"
+      ]
+    },
+    "style-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": []
+    },
+    "agent-browser-mcp": {
+      "enabled": false,
+      "required": [],
+      "optional": [
+        "AGENT_BROWSER_PROFILE_DIR",
+        "AGENT_BROWSER_DEFAULT_BROWSER",
+        "AGENT_BROWSER_LOG_LEVEL",
+        "AGENT_BROWSER_CHROMIUM_PATH"
+      ],
+      "command": [
+        "node",
+        "{repo}/mcp-servers/agent_browser/src/index.js"
+      ],
+      "env": {
+        "AGENT_BROWSER_PROFILE_DIR": "AGENT_BROWSER_PROFILE_DIR",
+        "AGENT_BROWSER_DEFAULT_BROWSER": "AGENT_BROWSER_DEFAULT_BROWSER",
+        "AGENT_BROWSER_LOG_LEVEL": "AGENT_BROWSER_LOG_LEVEL",
+        "AGENT_BROWSER_CHROMIUM_PATH": "AGENT_BROWSER_CHROMIUM_PATH"
+      }
+    },
+    "grammar-mcp": {
+      "enabled": true,
+      "required": [
+        "LANGUAGE_TOOL_URL"
+      ],
+      "optional": [],
+      "command": [],
+      "env": {
+        "LANGUAGE_TOOL_URL": "LANGUAGE_TOOL_URL"
+      }
+    },
+    "search-mcp": {
+      "enabled": true,
+      "required": [],
+      "optional": [],
+      "any_of": [
+        "YOU_API_KEY",
+        "TAVILY_API_KEY",
+        "EXA_API_KEY",
+        "FIRECRAWL_API_KEY",
+        "NEWSAPI_KEY",
+        "SERPER_API_KEY"
+      ]
+    }
+  }
+}

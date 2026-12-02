@@ -51,14 +51,18 @@
     "context_length": 1024,
     "max_output_tokens": 256
   },
-  "_preflight_mode1_example": {
+  "preflight_mode1_config": {
     "mode": 1,
+    "note": "Mode 1 (native/host agent model) was removed in AE-003 - no adapter supplies ae_native_selection. Falls back to Mode 0. Kept for CONTRACT §8.5 compatibility."
+  },
+  "preflight_mode2_config": {
+    "mode": 2,
     "sdk": "openai",
     "endpoint": "https://openrouter.ai/api/v1",
     "model": "openai/gpt-4o-mini",
     "api_key_ref": "PREFLIGHT_API_KEY"
   },
-  "_preflight_mode3_example": {
+  "preflight_mode3_config": {
     "mode": 3,
     "provider": "ollama",
     "endpoint": "http://127.0.0.1:11434",
@@ -67,8 +71,9 @@
     "context_length": 1024,
     "max_output_tokens": 256
   },
-  "_preflight_mode3_note": "Mode 3 uses local Ollama for capability selection. Default model functiongemma:270m is optimized for function calling. Ollama must be installed and running. No API key required.",
-  "_preflight_mode1_note": "Mode 1 is the custom endpoint selector (previously labelled Mode 2). Host-native selection was removed in AE-003. Configure mode 0, 1, or 3; mode 2 is rejected.",
+  "preflight_mode3_note": "Mode 3 uses local Ollama for capability selection. Default model functiongemma:270m is optimized for function calling. Ollama must be installed and running. No API key required. Only active when preflight.mode=3.",
+  "preflight_mode2_note": "Mode 2 (custom endpoint selector) - implemented as mode=1 in runtime due to AE-003 renumbering. CONTRACT §8.5 labels this Mode 2. Requires HTTPS endpoint, sdk (openai|anthropic), model, and api_key_ref. Only active when preflight.mode=1 (runtime) / mode=2 (CONTRACT).",
+  "preflight_mode1_note": "Mode 1 (native/host agent model per CONTRACT §8.5) was removed in AE-003 - no shipped adapter supplies ae_native_selection. Falls back to Mode 0. See ADAPTIVE_PREFLIGHT.md for details.",
   "mcp": {
     "serper-mcp": {
       "enabled": true,

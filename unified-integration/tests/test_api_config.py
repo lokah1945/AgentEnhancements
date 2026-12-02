@@ -114,8 +114,13 @@ class ConfigurationTests(unittest.TestCase):
         # Every default secret belongs to an MCP requirement or to the
         # preflight selector reference; agent login and model-provider
         # credentials must never be imported into this file.
+        # Mode 0 and Mode 1 don't need api_key_ref; only Mode 2 (custom) needs it.
+        # PREFLIGHT_API_KEY is a valid preflight key for Mode 2.
+        preflight_api_key_ref = template["preflight"].get("api_key_ref", "")
+        excluded = {preflight_api_key_ref} if preflight_api_key_ref else set()
+        excluded.add("PREFLIGHT_API_KEY")  # Valid preflight key for Mode 2
         self.assertEqual(
-            set(template["api_keys"]) - {template["preflight"]["api_key_ref"]},
+            set(template["api_keys"]) - excluded,
             required - set(template["connections"]),
         )
         self.assertEqual(template["version"], api.CONFIG_VERSION)

@@ -207,9 +207,9 @@ utilities default to never expiring unless a caller passes `ttl_days`.
 
 `runtime.py <claude-code|codex|opencode|hermes> [--text]` reads one native
 JSON event from stdin. Default Mode 0 performs no model/network inference;
-optional preflight Mode 1 sends a bounded, redacted prompt to the explicitly
-configured endpoint (historically labelled Mode 2). See
-[adaptive preflight](ADAPTIVE_PREFLIGHT.md).
+optional preflight Mode 1 (native/host agent model), optional preflight Mode 2
+(custom endpoint), or Mode 3 (local Ollama) sends a bounded, redacted prompt to
+the configured model. See [adaptive preflight](ADAPTIVE_PREFLIGHT.md).
 
 - **Event:** `SessionStart`
   - **Action:** Restore recent unexpired notes for this agent and canonical

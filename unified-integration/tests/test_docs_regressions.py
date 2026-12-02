@@ -71,19 +71,20 @@ class PreflightModeTests(unittest.TestCase):
     def test_schema_enum_matches_implemented_modes(self):
         schema = json.loads((UI / "config/ui.api.schema.json").read_text())
         mode = schema["properties"]["preflight"]["properties"]["mode"]
-        self.assertEqual(mode["enum"], [0, 1, 3])
+        # Modes: 0=disabled, 1=native/host agent, 2=custom endpoint, 3=local Ollama
+        self.assertEqual(mode["enum"], [0, 1, 2, 3])
 
-    def test_example_config_has_no_mode_2(self):
+    def test_example_config_has_mode_2_as_custom_endpoint(self):
         text = (UI / "config/ui.api.example.json").read_text(encoding="utf-8")
-        self.assertNotIn('"mode": 2', text)
+        self.assertIn('"mode": 2', text)
         self.assertNotIn("host-native selection", text)
 
-    def test_user_docs_do_not_advertise_mode_2(self):
-        self.assertNotIn("mode 2 (custom", read("README.md").lower())
-        self.assertNotIn("optional preflight Mode 2", read("docs/API.md"))
+    def test_user_docs_advertise_mode_2_as_custom(self):
+        self.assertIn("mode 2 (custom", read("README.md").lower())
+        self.assertIn("optional preflight Mode 2", read("docs/API.md"))
         adaptive = read("docs/ADAPTIVE_PREFLIGHT.md")
-        self.assertIn("three implemented modes", adaptive)
-        self.assertNotIn('"mode": 2', adaptive)
+        self.assertIn("four implemented modes", adaptive)
+        self.assertIn('"mode": 2', adaptive)
 
 
 class ClaimTests(unittest.TestCase):

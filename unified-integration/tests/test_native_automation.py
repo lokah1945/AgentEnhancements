@@ -151,7 +151,7 @@ class RuntimeTests(unittest.TestCase):
             "api_keys": {"PREFLIGHT_API_KEY": ["local-test-key"]},
             "connections": {},
             "mcp": {},
-            "preflight": {"mode": 1, "endpoint": fixture.endpoint,
+            "preflight": {"mode": 2, "endpoint": fixture.endpoint,
                           "sdk": "openai", "model": "fixture/selector",
                           "api_key_ref": "PREFLIGHT_API_KEY"},
         }))

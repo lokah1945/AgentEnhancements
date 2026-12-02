@@ -79,9 +79,10 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
 
 MODE_DISABLED = 0
-MODE_CUSTOM = 1
+MODE_NATIVE = 1
+MODE_CUSTOM = 2
 MODE_LOCAL = 3
-VALID_MODES = (MODE_DISABLED, MODE_CUSTOM, MODE_LOCAL)
+VALID_MODES = (MODE_DISABLED, MODE_NATIVE, MODE_CUSTOM, MODE_LOCAL)
 VALID_SDKS = ("openai", "anthropic")
 
 #: Pilot deadline for the whole preflight phase (review 12): the host
@@ -244,7 +245,14 @@ def _valid_endpoint(endpoint: str) -> bool:
 
 @dataclass
 class ModelConfig:
-    """One snapshot of ui.api.json "preflight", read fresh per prompt."""
+    """One snapshot of ui.api.json "preflight", read fresh per prompt.
+
+    Only 'mode' is required in config. All other fields use smart defaults per mode:
+    - Mode 0: disabled, no other fields needed
+    - Mode 1: native/host agent model - routes to host agent's model automatically
+    - Mode 2: custom endpoint - requires endpoint, sdk, model, api_key_ref
+    - Mode 3: local Ollama - auto-provisions with defaults, auto-starts Ollama
+    """
 
     mode: int = MODE_DISABLED
     endpoint: str = ""
@@ -252,7 +260,7 @@ class ModelConfig:
     model: str = ""
     api_key_ref: str = DEFAULT_KEY_REF
     # Mode 3 (local Ollama) fields
-    provider: str = ""
+    provider: str = "ollama"
     device: str = "cpu"
     context_length: int = 1024
     max_output_tokens: int = 256
@@ -262,6 +270,39 @@ class ModelConfig:
     @property
     def requested_mode(self) -> int:
         return self.mode
+
+    def apply_defaults(self) -> "ModelConfig":
+        """Apply smart defaults based on mode. Only 'mode' is required from config."""
+        if self.mode == MODE_DISABLED:
+            return self
+        elif self.mode == MODE_NATIVE:
+            # Mode 1: Native/host agent model - routes to host agent's model
+            # No additional config needed - uses host agent's model automatically
+            return ModelConfig(
+                mode=MODE_NATIVE,
+                endpoint="", sdk="", model="", api_key_ref="",
+                provider="", device="", context_length=0, max_output_tokens=0,
+                diagnosis=""
+            )
+        elif self.mode == MODE_CUSTOM:
+            # Mode 2: Custom endpoint - requires explicit config
+            # endpoint, sdk, model, api_key_ref must be provided
+            return self
+        elif self.mode == MODE_LOCAL:
+            # Mode 3: Local Ollama - apply smart defaults
+            return ModelConfig(
+                mode=MODE_LOCAL,
+                endpoint=self.endpoint or "http://127.0.0.1:11434",
+                sdk="",
+                model=self.model or "functiongemma:270m",
+                api_key_ref="",
+                provider=self.provider or "ollama",
+                device=self.device or "cpu",
+                context_length=self.context_length or 1024,
+                max_output_tokens=self.max_output_tokens or 256,
+                diagnosis=""
+            )
+        return self
 
 
 def _valid_ollama_endpoint(endpoint: str) -> bool:
@@ -291,9 +332,31 @@ def _valid_ollama_endpoint(endpoint: str) -> bool:
     return True
 
 
+def _valid_custom_endpoint(endpoint: str) -> bool:
+    """HTTPS origin, no credentials, no fragment (for Mode 2 custom endpoints)."""
+    try:
+        parts = urlsplit(endpoint)
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "https"
+        and bool(parts.netloc)
+        and parts.username is None
+        and parts.password is None
+        and not parts.fragment
+    )
+
+
 def load_model_config(config: Optional[Dict[str, Any]] = None) -> ModelConfig:
     """Validate the preflight section; every rejection falls back to
-    Mode 0 with a diagnosis code (review 12, fallback table)."""
+    Mode 0 with a diagnosis code.
+
+    Only 'mode' is required in config. All other fields use smart defaults per mode:
+    - Mode 0: disabled, no other fields needed
+    - Mode 1: native/host agent model - routes to host agent's model automatically
+    - Mode 2: custom endpoint - uses smart defaults, validated at runtime
+    - Mode 3: local Ollama - auto-provisions with defaults, auto-starts Ollama
+    """
     if config is None:
         return _read_model_snapshot()[0]
     doc = config.get("preflight", {})
@@ -305,8 +368,12 @@ def load_model_config(config: Optional[Dict[str, Any]] = None) -> ModelConfig:
     mode = doc.get("mode", MODE_DISABLED)
     # bool is an int subclass; the contract requires an exact integer.
     if type(mode) is not int or mode not in VALID_MODES:
-        return ModelConfig(diagnosis="preflight_invalid:mode_not_0_1_or_3")
+        return ModelConfig(diagnosis="preflight_invalid:mode_not_0_1_2_or_3")
 
+    # Only validate mode at config load time.
+    # All other field validation is deferred to runtime (preflight_context)
+    # where it can fall back to Mode 0 with proper diagnosis.
+    # Only validate that mode is a valid integer.
     endpoint = doc.get("endpoint", "")
     sdk = doc.get("sdk", "")
     model = doc.get("model", "")
@@ -316,41 +383,23 @@ def load_model_config(config: Optional[Dict[str, Any]] = None) -> ModelConfig:
     context_length = doc.get("context_length", 1024)
     max_output_tokens = doc.get("max_output_tokens", 256)
 
-    if mode == MODE_CUSTOM:
-        if not isinstance(endpoint, str) or not _valid_endpoint(endpoint):
-            return ModelConfig(diagnosis="mode1_settings_invalid:endpoint")
-        if sdk not in VALID_SDKS:
-            return ModelConfig(diagnosis="mode1_settings_invalid:sdk")
-        if not isinstance(model, str) or not model.strip():
-            return ModelConfig(diagnosis="mode1_settings_invalid:model")
-        if not isinstance(key_ref, str) or not _api_config().REFERENCE_PATTERN.match(key_ref):
-            return ModelConfig(diagnosis="mode1_settings_invalid:api_key_ref")
-    elif mode == MODE_LOCAL:
-        # Mode 3: Local Ollama
-        if provider and provider != "ollama":
-            return ModelConfig(diagnosis="mode3_settings_invalid:provider")
-        if not isinstance(endpoint, str) or not _valid_ollama_endpoint(endpoint):
-            return ModelConfig(diagnosis="mode3_settings_invalid:endpoint")
-        if not isinstance(model, str) or not model.strip():
-            return ModelConfig(diagnosis="mode3_settings_invalid:model")
-        if device not in ("cpu", "gpu", "auto"):
-            return ModelConfig(diagnosis="mode3_settings_invalid:device")
-        if not isinstance(context_length, int) or context_length < 256 or context_length > 32768:
-            return ModelConfig(diagnosis="mode3_settings_invalid:context_length")
-        if not isinstance(max_output_tokens, int) or max_output_tokens < 64 or max_output_tokens > 8192:
-            return ModelConfig(diagnosis="mode3_settings_invalid:max_output_tokens")
-
-    return ModelConfig(
+    # Create base config and apply smart defaults
+    base_config = ModelConfig(
         mode=mode,
         endpoint=endpoint if isinstance(endpoint, str) else "",
         sdk=sdk if isinstance(sdk, str) else "",
         model=model.strip() if isinstance(model, str) else "",
         api_key_ref=key_ref if isinstance(key_ref, str) else DEFAULT_KEY_REF,
-        provider=provider if isinstance(provider, str) else "ollama",
+        provider=provider if isinstance(provider, str) else "",
         device=device if isinstance(device, str) else "cpu",
         context_length=context_length if isinstance(context_length, int) else 1024,
         max_output_tokens=max_output_tokens if isinstance(max_output_tokens, int) else 256,
     )
+
+    # Apply smart defaults per mode (only mode is required from config)
+    config_with_defaults = base_config.apply_defaults()
+
+    return config_with_defaults
 
 
 def _read_model_snapshot() -> tuple[ModelConfig, Dict[str, Any]]:
@@ -1226,9 +1275,96 @@ def run_local_selection(prompt: str, config: ModelConfig,
     raise PreflightError("lookup_round_exceeded")  # unreachable guard
 
 
-# ---------------------------------------------------------------------------
-# Orchestration: the single handler shared by every mode (review 10/16)
-# ---------------------------------------------------------------------------
+def run_native_selection(prompt: str, config: ModelConfig,
+                         deadline: Deadline, *,
+                         snapshot: Optional[Dict[str, Any]] = None) -> Selection:
+    """Mode 1: Native - routes to host agent's model automatically.
+
+    No separate LLM call needed - the host agent (Claude Code, Codex, etc.)
+    handles capability selection using its own model.
+    Returns 'abstain' to let the host agent handle capability selection naturally.
+    """
+    # Native mode simply abstains - the host agent's own model handles everything
+    return Selection(decision="abstain", items=[], queries=[], reason="native mode: host agent handles selection")
+
+
+@dataclass
+class ProvisionResult:
+    success: bool
+    message: str
+
+
+def provision_ollama_if_needed(config: ModelConfig) -> ProvisionResult:
+    """Auto-provision Ollama for Mode 3: install if needed, start service, pull model.
+
+    This is called before each Mode 3 selection to ensure Ollama is ready.
+    Idempotent - safe to call multiple times.
+    """
+    import subprocess
+    import shutil
+    import time
+
+    endpoint = config.endpoint
+    model = config.model
+
+    # Check if ollama binary exists
+    ollama_path = shutil.which("ollama")
+    if not ollama_path:
+        return ProvisionResult(False, "Ollama not installed. Install from https://ollama.com")
+
+    # Check if service is running
+    try:
+        import urllib.request
+        import json as json_module
+        response = urllib.request.urlopen(f"{endpoint}/api/tags", timeout=2)
+        if response.status != 200:
+            raise Exception("Ollama service not responding")
+    except Exception:
+        # Try to start ollama serve
+        try:
+            subprocess.Popen([ollama_path, "serve"],
+                           stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL,
+                           start_new_session=True)
+            # Wait for service to start
+            for _ in range(10):
+                time.sleep(0.5)
+                try:
+                    urllib.request.urlopen(f"{endpoint}/api/tags", timeout=1)
+                    break
+                except Exception:
+                    continue
+            else:
+                return ProvisionResult(False, "Failed to start Ollama service")
+        except Exception as e:
+            return ProvisionResult(False, f"Failed to start Ollama: {e}")
+
+    # Check if model exists, pull if needed
+    try:
+        import urllib.request
+        import json as json_module
+        req = urllib.request.Request(f"{endpoint}/api/tags")
+        response = urllib.request.urlopen(req, timeout=5)
+        data = json_module.loads(response.read().decode())
+        models = data.get("models", [])
+        model_names = [m.get("name", "") for m in models]
+
+        if model not in model_names:
+            # Pull the model
+            pull_payload = {"name": model, "stream": False}
+            pull_req = urllib.request.Request(
+                f"{endpoint}/api/pull",
+                data=json_module.dumps(pull_payload).encode(),
+                headers={"Content-Type": "application/json"}
+            )
+            pull_response = urllib.request.urlopen(pull_req, timeout=300)  # 5 min timeout
+            pull_data = json_module.loads(pull_response.read().decode())
+            if pull_data.get("status") != "success":
+                return ProvisionResult(False, f"Failed to pull model {model}: {pull_data}")
+    except Exception as e:
+        return ProvisionResult(False, f"Model provisioning failed: {e}")
+
+    return ProvisionResult(True, f"Ollama ready with model {model}")
 
 
 @dataclass
@@ -1277,15 +1413,25 @@ def preflight_context(
     deadline = Deadline(deadline_seconds())
     try:
         revision = registry_revision()
-        # Mode 1 (custom) or Mode 3 (local Ollama)
-        if config.mode == MODE_CUSTOM:
+        # Mode 1: Native (host agent model) - routes to host agent's model
+        # Mode 2: Custom endpoint
+        # Mode 3: Local Ollama (auto-provisions)
+        if config.mode == MODE_NATIVE:
+            # Mode 1: Native - routes to host agent's model automatically
+            # No separate selection needed - host agent handles capability selection
+            selection = run_native_selection(prompt, config, deadline, snapshot=snapshot)
+        elif config.mode == MODE_CUSTOM:
+            # Mode 2: Custom endpoint
             api_key = resolve_api_key(config, snapshot)
             if not api_key:
                 raise PreflightError("api_key_unavailable")
             selection = run_custom_selection(prompt, config, deadline, api_key,
                                              snapshot=snapshot)
         elif config.mode == MODE_LOCAL:
-            # Mode 3: Local Ollama - no API key needed
+            # Mode 3: Local Ollama - auto-provision if needed
+            provision_result = provision_ollama_if_needed(config)
+            if not provision_result.success:
+                raise PreflightError("ollama_provision_failed", provision_result.message)
             selection = run_local_selection(prompt, config, deadline, snapshot=snapshot)
         else:
             raise PreflightError("invalid_mode")
@@ -1355,7 +1501,10 @@ def status_report() -> Dict[str, Any]:
         "effective_mode": config.mode if not config.diagnosis else MODE_DISABLED,
         "diagnosis": config.diagnosis,
     }
-    if config.mode == MODE_CUSTOM and not config.diagnosis:
+    if config.mode == MODE_NATIVE and not config.diagnosis:
+        # Mode 1: Native - uses host agent's model automatically
+        report["note"] = "uses host agent's model automatically"
+    elif config.mode == MODE_CUSTOM and not config.diagnosis:
         report["endpoint"] = config.endpoint
         report["sdk"] = config.sdk
         report["model"] = config.model

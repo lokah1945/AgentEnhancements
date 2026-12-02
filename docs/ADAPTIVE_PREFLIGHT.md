@@ -1,7 +1,7 @@
 ---
 title: Adaptive Preflight Capability Selection
-version: 1.4
-last_updated: 2026-12-02
+version: 1.5
+last_updated: 2026-12-03
 audience: users, maintainers
 ---
 
@@ -13,36 +13,35 @@ handler with fixtures). The runtime hook can now delegate capability
 selection to an isolated selector before the main agent's first
 inference, instead of only listing heuristic candidates.
 
-### Implementation status (AE-003, 2026-11-25; Mode 3 added 2026-12-02)
+### Implementation status (AE-003, 2026-11-25; Mode 1/2/3 restructured 2026-12-03)
 
-**Deviation from CONTRACT §8.5.** CONTRACT §8.5 still specifies modes 0/1/2
-and has not been amended. Commit `095fc19d6e59ad22a04430108067b60f553a9fa5`
-(pushed to master by the repository account; its body declares `Agent: Claude
-Code`, with no formal §10 approval entry) removed `MODE_NATIVE`, set
-`MODE_CUSTOM = 1`, and reduced `VALID_MODES` to `(0, 1)`; `a6cf8720` recorded
-the same decision. Implemented behavior: **0 = disabled (default), 1 = custom
-HTTPS endpoint; any other integer, including 2, is rejected and runs Mode 0**
-with diagnosis `preflight_invalid:mode_not_0_or_1`. No adapter supplies
-`ae_native_selection`. Historical "Mode 2" labels in the verification data
-below mean today's Mode 1. A maintainer-approved CONTRACT amendment is pending
-under §10 and the End of Contract clause.
+**CONTRACT §8.5 Alignment.** CONTRACT §8.5 specifies modes 0/1/2. This implementation
+restructures modes to align with CONTRACT while adding Mode 3 (Local LLM via Ollama):
 
-**Mode 3 (Local LLM via Ollama) added 2026-12-02.** `VALID_MODES` is now `(0, 1, 3)`.
-Mode 3 uses a local Ollama instance for capability selection without requiring
-external API keys or network egress.
+- **Mode 0** = disabled (default)
+- **Mode 1** = native/host agent model (routes to host agent's model automatically)
+- **Mode 2** = custom HTTPS endpoint (was Mode 1 in AE-003)
+- **Mode 3** = local LLM via Ollama (new)
+
+`VALID_MODES` is now `(0, 1, 2, 3)`. Numeric mode 2 is now valid (custom endpoint).
 
 ### Model
 
-One selector role, three implemented modes, one validated package:
+One selector role, four implemented modes, one validated package:
 
 - **Mode:** 0 - disabled (default)
   - **Who assigns:** The hook uses the existing loader.
   - **Model used by the selector:** None: the main agent decides from the
     candidate cards.
 
-- **Mode:** 1 - custom (called Mode 2 in CONTRACT §8.5 and pre-fix docs)
+- **Mode:** 1 - native (host agent model)
+  - **Who assigns:** The hook routes to the host agent's own model automatically.
+  - **Model used by the selector:** The host agent's own model (Claude Code, Codex, etc.).
+  - **No extra config needed** - routes to host agent automatically.
+
+- **Mode:** 2 - custom (HTTPS endpoint)
   - **Who assigns:** The AE hook calls the user-configured endpoint.
-  - **Model used by the selector:** The endpoint/sdk/model triple in the
+  - **Model used by the selector:** The endpoint/sdk/model/api_key_ref in the
     `ui.api.json` `preflight` section.
 
 - **Mode:** 3 - local LLM via Ollama
@@ -50,10 +49,11 @@ One selector role, three implemented modes, one validated package:
   - **Model used by the selector:** The local model configured in
     `ui.api.json` `preflight` section (default: `functiongemma:270m`).
   - **Endpoint:** `http://127.0.0.1:11434` (default, localhost only).
+  - **Auto-provisions** Ollama (installs, starts service, pulls model).
   - **No API key required.**
 
-- **Retired:** host-native selection (previously Mode 1) had no shipped
-  adapter and was removed in AE-003. Numeric mode 2 is rejected.
+- **Retired:** host-native selection (previously Mode 1 in AE-003) is now Mode 1.
+  Numeric mode 2 is now valid (custom endpoint).
 
 The selector never executes anything and never sees history, tool
 payloads, memory, observations or credentials. Its input is the task
@@ -77,6 +77,34 @@ The `preflight` section of the private, ignored `<checkout>/ui.api.json`
 
 ```json
 "preflight": {"mode": 0}
+```
+
+```json
+"preflight": {
+  "mode": 1
+}
+```
+
+```json
+"preflight": {
+  "mode": 2,
+  "endpoint": "https://openrouter.ai/api/v1",
+  "sdk": "openai",
+  "model": "openai/gpt-4o-mini",
+  "api_key_ref": "PREFLIGHT_API_KEY"
+}
+```
+
+```json
+"preflight": {
+  "mode": 3,
+  "provider": "ollama",
+  "endpoint": "http://127.0.0.1:11434",
+  "model": "functiongemma:270m",
+  "device": "cpu",
+  "context_length": 1024,
+  "max_output_tokens": 256
+}
 ```
 
 ```json

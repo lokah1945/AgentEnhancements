@@ -93,23 +93,27 @@
           "enum": [
             0,
             1,
+            2,
             3
-          ]
+          ],
+          "description": "0=disabled (default), 1=native/host agent model, 2=custom endpoint, 3=local Ollama"
         },
         "sdk": {
           "type": "string",
-          "description": "openai or anthropic (Mode 1; formerly Mode 2)"
+          "description": "openai or anthropic (Mode 2 only)"
         },
         "endpoint": {
           "type": "string",
-          "description": "HTTPS origin/path without credentials (Mode 1); HTTP/HTTPS localhost for Mode 3 (Ollama)"
+          "description": "HTTPS origin for Mode 2; HTTP/HTTPS localhost for Mode 3 (auto: http://127.0.0.1:11434)"
         },
         "model": {
-          "type": "string"
+          "type": "string",
+          "description": "Model name (Mode 2: provider/model; Mode 3: ollama model, auto: functiongemma:270m)"
         },
         "api_key_ref": {
           "type": "string",
-          "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+          "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+          "description": "API key reference for Mode 2"
         },
         "provider": {
           "type": "string",

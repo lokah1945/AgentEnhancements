@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "playwright": "^1.45.0",
-    "ws": "^8.17.0"
+    "ws": "^8.23.1"
   },
   "engines": {
     "node": ">=20"

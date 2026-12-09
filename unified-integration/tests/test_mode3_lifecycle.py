@@ -135,3 +135,22 @@ def test_mode2_deadline_ms_unchanged(monkeypatch):
     assert cfg.deadline_ms == 2500
     assert cfg.max_deadline_ms == 0
     assert ap.deadline_seconds_for_config(cfg) == 2.5
+
+
+def test_mode3_env_override_never_exceeds_hook_cap(monkeypatch):
+    """The host's 7.2 s Mode 3 hook cap wins even over the env override."""
+    monkeypatch.setenv(ap.ENV_DEADLINE_MS, "8000")
+    assert ap.deadline_seconds_for_config(_mode3_config()) == 7.2
+    # The worker budget is unaffected: max_deadline_ms is still the full 30 s.
+    assert ap.mode3_provisioning_budget_seconds(_mode3_config()) == 30.0
+    # Other modes keep the pre-existing 8.0 s env-override ceiling.
+    mode2 = ap.load_model_config({
+        "preflight": {"mode": 2},
+        "preflight_mode2": {"endpoint": "https://example.test/v1",
+                            "sdk": "openai", "model": "m",
+                            "api_key_ref": "KEY", "deadline_ms": 2000},
+    })
+    assert ap.deadline_seconds_for_config(mode2) == 8.0
+    # And a small env override is still honoured for Mode 3.
+    monkeypatch.setenv(ap.ENV_DEADLINE_MS, "3000")
+    assert ap.deadline_seconds_for_config(_mode3_config()) == 3.0

@@ -590,11 +590,15 @@ def _read_model_snapshot() -> tuple[ModelConfig, Dict[str, Any]]:
 def deadline_seconds_for_config(config: Optional[ModelConfig] = None) -> float:
     """Deadline for one in-hook preflight phase.
 
-    Precedence: AE_PREFLIGHT_DEADLINE_MS > Mode 3 ``max_deadline_ms``
-    (capped at MODE3_HOOK_DEADLINE_SECONDS) > deprecated ``deadline_ms``
-    alias > mode default (7.2 s for Mode 3, 2.0 s otherwise). The result
-    is always bounded by MIN/MAX_DEADLINE_SECONDS, so the host's 8 s hook
-    kill timer is never exceeded even when the worker gets a 30 s budget.
+    Precedence: AE_PREFLIGHT_DEADLINE_MS > Mode 3 ``max_deadline_ms`` >
+    deprecated ``deadline_ms`` alias > mode default (7.2 s for Mode 3,
+    2.0 s otherwise). Everything is bounded by MIN/MAX_DEADLINE_SECONDS.
+    For Mode 3 the env override is additionally capped at
+    MODE3_HOOK_DEADLINE_SECONDS (7.2 s), so no external knob can push the
+    hook past the host's budget; other modes keep the pre-existing 8.0 s
+    ceiling. The deprecated ``deadline_ms`` path keeps its historical
+    bound, and the detached worker still gets the full ``max_deadline_ms``
+    budget.
     """
     mode3 = config is not None and config.mode == MODE_LOCAL
     mode_default = (MODE3_HOOK_DEADLINE_SECONDS
@@ -614,6 +618,9 @@ def deadline_seconds_for_config(config: Optional[ModelConfig] = None) -> float:
         value = mode_default
     if not math.isfinite(value):
         value = mode_default
+    # Mode 3 must never exceed the hook budget, even via an env override.
+    if mode3:
+        value = min(value, MODE3_HOOK_DEADLINE_SECONDS)
     return min(max(value, MIN_DEADLINE_SECONDS), MAX_DEADLINE_SECONDS)
 
 

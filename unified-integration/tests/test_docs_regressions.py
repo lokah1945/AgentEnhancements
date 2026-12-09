@@ -140,7 +140,9 @@ class ClaimTests(unittest.TestCase):
         text = " ".join(read("docs/CONFIGURATION.md").split())
         self.assertNotIn("Claude Code and Codex only", text)
         self.assertNotIn("mode1_native_selection_unavailable", text)
-        self.assertIn("mode_not_0_1_or_3", text)
+        # Mode 2 is a valid custom-endpoint mode; the old rejection text is gone.
+        self.assertNotIn("mode_not_0_1_or_3", text)
+        self.assertIn("modes 0, 1, 2, 3 are all valid", text)
         self.assertIn("former host-native selection mode was removed", text)
         self.assertNotIn("**Variable:** `XDG_DATA_HOME`", text)
         self.assertNotIn("model-file overrides remain", text)

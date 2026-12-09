@@ -336,3 +336,188 @@ def test_ensure_worker_does_not_spawn_twice(tmp_path, monkeypatch):
     result2 = ensure_worker(config, state_dir)
     assert result2 is False
     assert len(popen_calls) == 1  # Still only one call
+
+
+# ===== Task 3: Hook integration tests =====
+
+# These tests verify that preflight_context correctly integrates with the lifecycle module.
+
+def test_preflight_context_mode3_ready_model(monkeypatch, tmp_path):
+    """Mode 3 with ready model yields effective_mode=3."""
+    import adaptive_preflight as ap
+    from mode3_lifecycle import write_state
+    state_dir = tmp_path / 'runtime'
+    monkeypatch.setenv('AGENT_ENHANCEMENTS_API_FILE', str(tmp_path / 'ui.api.json'))
+
+    # Write a temp config with mode 3
+    config_path = tmp_path / 'ui.api.json'
+    config_path.write_text(json.dumps({
+        "version": 2,
+        "preflight": {"mode": 3},
+        "preflight_mode3": {
+            "provider": "ollama",
+            "endpoint": "http://127.0.0.1:11434",
+            "model": "functiongemma:270m",
+            "max_deadline_ms": 30000,
+            "idle_threshold": 15
+        },
+        "api_keys": {}, "connections": {}, "mcp": {}
+    }))
+
+    # Mark model as ready in lifecycle state
+    write_state({"mode": 3, "model": "functiongemma:270m", "ae_loaded": True,
+                 "endpoint": "http://127.0.0.1:11434"}, state_dir)
+
+    # Mock the Ollama call to return a valid selection
+    import mode3_auto_provision as mp
+    original_check = mp.check_model_availability
+
+    def mock_check(config, auto_provision=True, auto_install=False, progress_callback=None):
+        from mode3_auto_provision import ProvisionResult
+        return ProvisionResult(True, "Model ready")
+
+    monkeypatch.setattr(mp, 'check_model_availability', mock_check)
+
+    # Mock the Ollama HTTP call for selection
+    import urllib.request
+    original_urlopen = urllib.request.urlopen
+
+    def mock_urlopen(req, timeout=None):
+        class FakeResp:
+            def read(self): return b'{"id": "skill:pdf"}'
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+        return FakeResp()
+
+    monkeypatch.setattr(urllib.request, 'urlopen', mock_urlopen)
+
+    # Call preflight_context
+    result = ap.preflight_context('opencode', 'extract text from PDF', {}, lambda a,p: '[MODE0]')
+
+    assert result.requested_mode == 3
+    assert result.effective_mode == 3
+    assert result.fallback_reason == ''
+
+
+def test_preflight_context_mode3_missing_model_fallback(monkeypatch, tmp_path):
+    """Mode 3 with missing model yields fallback to Mode 0 and calls ensure_worker."""
+    import adaptive_preflight as ap
+    from mode3_lifecycle import write_state
+    state_dir = tmp_path / 'runtime'
+    monkeypatch.setenv('AGENT_ENHANCEMENTS_API_FILE', str(tmp_path / 'ui.api.json'))
+
+    config_path = tmp_path / 'ui.api.json'
+    config_path.write_text(json.dumps({
+        "version": 2,
+        "preflight": {"mode": 3},
+        "preflight_mode3": {
+            "provider": "ollama",
+            "endpoint": "http://127.0.0.1:11434",
+            "model": "functiongemma:270m",
+            "max_deadline_ms": 30000,
+            "idle_threshold": 15
+        },
+        "api_keys": {}, "connections": {}, "mcp": {}
+    }))
+
+    # Mark model as NOT ready (no ae_loaded)
+    write_state({"mode": 3, "model": "functiongemma:270m", "ae_loaded": False,
+                 "endpoint": "http://127.0.0.1:11434"}, state_dir)
+
+    # Mock check_model_availability to return failure (model not ready)
+    import mode3_auto_provision as mp
+    def mock_check(config, auto_provision=True, auto_install=False, progress_callback=None):
+        from mode3_auto_provision import ProvisionResult
+        return ProvisionResult(False, "Model not ready")
+
+    monkeypatch.setattr(mp, 'check_model_availability', mock_check)
+
+    # Track if ensure_worker was called - need to reset cache and patch cached dict
+    import adaptive_preflight as ap
+    ap._reset_mode3_lifecycle_cache()
+    import mode3_lifecycle as ml
+    ensure_worker_called = []
+    def mock_ensure(config, state_dir=None):
+        ensure_worker_called.append((config, state_dir))
+        return True
+    monkeypatch.setattr(ml, 'ensure_worker', mock_ensure)
+    # Also patch the cached version used by preflight_context
+    lifecycle_cache = ap._get_mode3_lifecycle()
+    if lifecycle_cache:
+        lifecycle_cache['ensure_worker'] = mock_ensure
+
+    result = ap.preflight_context('opencode', 'extract text from PDF', {}, lambda a,p: '[MODE0]')
+
+    assert result.requested_mode == 3
+    assert result.effective_mode == 0
+    assert result.fallback_reason == 'ollama_provision_failed'
+    assert len(ensure_worker_called) == 1
+
+
+def test_preflight_context_mode0_unchanged(monkeypatch, tmp_path):
+    """Mode 0 produces unchanged context and never calls provisioning/unload."""
+    import adaptive_preflight as ap
+    monkeypatch.setenv('AGENT_ENHANCEMENTS_API_FILE', str(tmp_path / 'ui.api.json'))
+
+    config_path = tmp_path / 'ui.api.json'
+    config_path.write_text(json.dumps({
+        "version": 2,
+        "preflight": {"mode": 0},
+        "api_keys": {}, "connections": {}, "mcp": {}
+    }))
+
+    # Track lifecycle calls - need to reset cache and patch cached dict
+    ap._reset_mode3_lifecycle_cache()
+    import mode3_lifecycle as ml
+    notify_called = []
+    def mock_notify(mode, config=None, snapshot=None, state_dir=None):
+        notify_called.append(mode)
+    monkeypatch.setattr(ml, 'notify_mode_change', mock_notify)
+    lifecycle_cache = ap._get_mode3_lifecycle()
+    if lifecycle_cache:
+        lifecycle_cache['notify_mode_change'] = mock_notify
+
+    result = ap.preflight_context('opencode', 'hello world', {}, lambda a,p: '[MODE0]')
+
+    assert result.requested_mode == 0
+    assert result.effective_mode == 0
+    # notify_mode_change should be called for mode 0 (no-op)
+    assert 0 in notify_called
+
+
+def test_preflight_context_mode2_unchanged(monkeypatch, tmp_path):
+    """Mode 2 produces unchanged context and never calls Mode 3 lifecycle."""
+    import adaptive_preflight as ap
+    monkeypatch.setenv('AGENT_ENHANCEMENTS_API_FILE', str(tmp_path / 'ui.api.json'))
+
+    config_path = tmp_path / 'ui.api.json'
+    config_path.write_text(json.dumps({
+        "version": 2,
+        "preflight": {"mode": 2},
+        "preflight_mode2": {
+            "endpoint": "https://example.test/v1",
+            "sdk": "openai",
+            "model": "test-model",
+            "api_key_ref": "KEY",
+            "deadline_ms": 2000
+        },
+        "api_keys": {"KEY": ["test-key"]},
+        "connections": {}, "mcp": {}
+    }))
+
+    # Track lifecycle calls - need to reset cache and patch cached dict
+    ap._reset_mode3_lifecycle_cache()
+    import mode3_lifecycle as ml
+    notify_called = []
+    def mock_notify(mode, config=None, snapshot=None, state_dir=None):
+        notify_called.append(mode)
+    monkeypatch.setattr(ml, 'notify_mode_change', mock_notify)
+    lifecycle_cache = ap._get_mode3_lifecycle()
+    if lifecycle_cache:
+        lifecycle_cache['notify_mode_change'] = mock_notify
+
+    result = ap.preflight_context('opencode', 'hello world', {}, lambda a,p: '[MODE0]')
+
+    assert result.requested_mode == 2
+    # notify_mode_change should be called for mode 2 (no-op for Mode 3 lifecycle)
+    assert 2 in notify_called

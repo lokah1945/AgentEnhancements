@@ -96,13 +96,14 @@ def skill_context(agent: str, prompt: str) -> str:
 
 
 def prompt_context(agent: str, prompt: str, event: dict) -> str:
-    """UserPromptSubmit context: adaptive preflight Modes 0/1/2.
+    """UserPromptSubmit context: adaptive preflight Modes 0/1/2/3.
 
     Mode 0 (missing or invalid model.json) never imports the preflight
     module, never reads credentials and never opens a socket: the
     legacy discovery cards are rendered directly, byte-identical to
     the pre-feature runtime (CONTRACT 8.5 parity gate). Modes 1 and 2
     load the shared handler; every failure falls back to this render.
+    Mode 3 uses local Ollama for capability selection.
     """
     try:
         from adaptive_preflight import (
@@ -114,6 +115,15 @@ def prompt_context(agent: str, prompt: str, event: dict) -> str:
         return skill_context(agent, prompt)
     config = load_model_config()
     if config.mode == MODE_DISABLED and not config.diagnosis:
+        # Notify lifecycle of mode 0 (no-op safe)
+        try:
+            from adaptive_preflight import _get_mode3_lifecycle
+            lifecycle = _get_mode3_lifecycle()
+            notify = lifecycle.get('notify_mode_change')
+            if notify:
+                notify(0, config, None)
+        except Exception:
+            pass
         return skill_context(agent, prompt)
     return preflight_context(
         agent, prompt, event, fallback=skill_context

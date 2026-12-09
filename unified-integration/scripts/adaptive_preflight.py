@@ -75,6 +75,35 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
+# Lazy import for Mode 3 lifecycle (avoid circular imports)
+_MODE3_LIFECYCLE = None
+_MODE3_LIFECYCLE_IMPORT_ERROR = None
+
+def _get_mode3_lifecycle():
+    """Lazy import of Mode 3 lifecycle functions."""
+    global _MODE3_LIFECYCLE, _MODE3_LIFECYCLE_IMPORT_ERROR
+    if _MODE3_LIFECYCLE is not None or _MODE3_LIFECYCLE_IMPORT_ERROR is not None:
+        return _MODE3_LIFECYCLE
+    try:
+        import mode3_lifecycle as ml
+        _MODE3_LIFECYCLE = {
+            'notify_mode_change': ml.notify_mode_change,
+            'touch_used': ml.touch_used,
+            'ensure_worker': ml.ensure_worker,
+            'read_state': ml.read_state,
+        }
+    except ImportError as e:
+        _MODE3_LIFECYCLE_IMPORT_ERROR = e
+        _MODE3_LIFECYCLE = {}
+    return _MODE3_LIFECYCLE
+
+
+def _reset_mode3_lifecycle_cache() -> None:
+    """Reset the lifecycle cache for testing purposes."""
+    global _MODE3_LIFECYCLE, _MODE3_LIFECYCLE_IMPORT_ERROR
+    _MODE3_LIFECYCLE = None
+    _MODE3_LIFECYCLE_IMPORT_ERROR = None
+
 # Mode constants
 MODE_DISABLED = 0
 MODE_NATIVE = 1
@@ -1678,6 +1707,8 @@ def preflight_context(
     if config.diagnosis:
         _diagnose(f"preflight config rejected ({config.diagnosis}); running Mode 0")
     if config.mode == MODE_DISABLED:
+        # Notify lifecycle of mode 0 (no-op safe)
+        _notify_lifecycle_mode_change(0, config, snapshot)
         return PreflightResult(
             context=fallback(agent, prompt),
             requested_mode=MODE_DISABLED,
@@ -1687,6 +1718,9 @@ def preflight_context(
 
     try:
         revision = registry_revision()
+        # Notify lifecycle of mode change (for all modes)
+        _notify_lifecycle_mode_change(config.mode, config, snapshot)
+
         # Mode 1: Native (host agent model) - routes to host agent's model
         # Mode 2: Custom endpoint
         # Mode 3: Local Ollama (auto-provisions)
@@ -1706,6 +1740,9 @@ def preflight_context(
         elif config.mode == MODE_LOCAL:
             # Mode 3: readiness first; the selection budget starts after it,
             # so a slow /api/tags check cannot consume the model's deadline.
+            # Ensure worker is running for background provisioning
+            _ensure_lifecycle_worker(config)
+
             if _mode3_available():
                 mode3 = _get_mode3_auto_provision()
                 provision_result = mode3['ensure_model_ready_for_preflight'](
@@ -1755,6 +1792,8 @@ def preflight_context(
             raise PreflightError("registry_changed")
         if deadline.expired:
             raise PreflightError("timeout")
+        # Mark model as loaded after successful package render
+        _touch_lifecycle_used(config)
         return PreflightResult(
             context=context,
             requested_mode=config.mode,
@@ -1779,6 +1818,43 @@ def preflight_context(
             effective_mode=MODE_DISABLED,
             fallback_reason=type(exc).__name__,
         )
+
+
+# ---------------------------------------------------------------------------
+# Mode 3 lifecycle integration helpers
+# ---------------------------------------------------------------------------
+
+def _notify_lifecycle_mode_change(mode: int, config: Any = None, snapshot: Optional[Dict[str, Any]] = None) -> None:
+    """Notify lifecycle module of mode change. No-op if lifecycle not available."""
+    lifecycle = _get_mode3_lifecycle()
+    notify = lifecycle.get('notify_mode_change')
+    if notify:
+        try:
+            notify(mode, config, snapshot)
+        except Exception:
+            pass  # Lifecycle failure must never affect preflight output
+
+
+def _ensure_lifecycle_worker(config: Any) -> None:
+    """Ensure background worker is running for Mode 3. No-op if lifecycle not available."""
+    lifecycle = _get_mode3_lifecycle()
+    ensure_worker = lifecycle.get('ensure_worker')
+    if ensure_worker:
+        try:
+            ensure_worker(config)
+        except Exception:
+            pass  # Worker failure must never affect preflight output
+
+
+def _touch_lifecycle_used(config: Any) -> None:
+    """Mark model as loaded after successful package render. No-op if lifecycle not available."""
+    lifecycle = _get_mode3_lifecycle()
+    touch_used = lifecycle.get('touch_used')
+    if touch_used:
+        try:
+            touch_used(config)
+        except Exception:
+            pass  # Lifecycle failure must never affect preflight output
 
 
 def status_report() -> Dict[str, Any]:

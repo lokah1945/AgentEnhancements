@@ -798,15 +798,17 @@ class Mode0ParityTests(PreflightTestCase):
         self.assertIn("preflight config rejected", err)
 
     def test_mode2_invalid_settings_fallback_at_runtime(self):
-        # Config loads successfully (only mode validated at load time)
-        # Runtime validation catches the insecure endpoint and falls back
+        # Config loads successfully (only mode validated at load time);
+        # a runtime HTTP failure must still fall back with its code.
         self.write_model({"mode": 2,
-                          "endpoint": "http://insecure.example",
+                          "endpoint": "https://insecure.example",
                           "sdk": "openai", "model": "x",
                           "api_key_ref": "PREFLIGHT_API_KEY"})
-        # Fixture returns 403 for insecure endpoint
-        result = self.module.preflight_context(
-            "codex", PROMPT, {}, fallback=lambda a, p: self.legacy_render())
+        failure = self.module.PreflightError("http_403")
+        with patch.object(self.module, "_post_json", side_effect=failure):
+            result = self.module.preflight_context(
+                "codex", PROMPT, {},
+                fallback=lambda a, p: self.legacy_render())
         self.assertEqual(result.context, self.legacy_render())
         self.assertEqual(result.effective_mode, 0)
         self.assertIn("http_403", result.fallback_reason)

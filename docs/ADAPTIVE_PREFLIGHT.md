@@ -1,7 +1,7 @@
 ---
 title: Adaptive Preflight Capability Selection
-version: 1.5
-last_updated: 2026-12-03
+version: 1.6
+last_updated: 2026-12-04
 audience: users, maintainers
 ---
 
@@ -75,6 +75,8 @@ only prepares guidance and names; execution stays with the host.
 The `preflight` section of the private, ignored `<checkout>/ui.api.json`
 (the single AE configuration file, see [configuration](CONFIGURATION.md)):
 
+**New structure (recommended):** The main `preflight` section only contains the `mode` field. Mode-specific configuration goes in separate sections: `preflight_mode2` for Mode 2 and `preflight_mode3` for Mode 3.
+
 ```json
 "preflight": {"mode": 0}
 ```
@@ -87,55 +89,90 @@ The `preflight` section of the private, ignored `<checkout>/ui.api.json`
 
 ```json
 "preflight": {
-  "mode": 2,
+  "mode": 2
+},
+"preflight_mode2": {
   "endpoint": "https://openrouter.ai/api/v1",
   "sdk": "openai",
   "model": "openai/gpt-4o-mini",
-  "api_key_ref": "PREFLIGHT_API_KEY"
+  "api_key_ref": "PREFLIGHT_API_KEY",
+  "deadline_ms": 2000
 }
 ```
 
 ```json
 "preflight": {
-  "mode": 3,
+  "mode": 3
+},
+"preflight_mode3": {
   "provider": "ollama",
   "endpoint": "http://127.0.0.1:11434",
   "model": "functiongemma:270m",
   "device": "cpu",
   "context_length": 1024,
-  "max_output_tokens": 256
+  "max_output_tokens": 32,
+  "max_deadline_ms": 30000,
+  "keep_alive": -1,
+  "idle_threshold": 15
 }
 ```
 
-```json
-"preflight": {
-  "mode": 1,
-  "endpoint": "https://openrouter.ai/api/v1",
-  "sdk": "openai",
-  "model": "provider/model-id",
-  "api_key_ref": "PREFLIGHT_API_KEY"
-}
-```
+**Backward compatibility:** The old format (all fields directly in `preflight`) still works but the new format takes precedence when both are present.
 
-```json
-"preflight": {
-  "mode": 3,
-  "provider": "ollama",
-  "endpoint": "http://127.0.0.1:11434",
-  "model": "functiongemma:270m",
-  "device": "cpu",
-  "context_length": 1024,
-  "max_output_tokens": 256
-}
-```
+#### Mode 2 field reference (`preflight_mode2`)
+
+| Field | Required | Default | Description |
+|-------|----------|---------|-------------|
+| `sdk` | yes | - | `openai` or `anthropic` |
+| `endpoint` | yes | - | HTTPS origin (e.g., `https://openrouter.ai/api/v1`) |
+| `model` | yes | - | Model name (e.g., `anthropic/claude-3.5-sonnet`) |
+| `api_key_ref` | yes | `PREFLIGHT_API_KEY` | Key reference from `api_keys` |
+| `deadline_ms` | no | 2000 | Selector deadline in milliseconds (100-8000) |
+
+#### Mode 3 field reference (`preflight_mode3`)
+
+| Field | Required | Default | Description |
+|-------|----------|---------|-------------|
+| `provider` | yes | - | Must be `ollama` |
+| `endpoint` | no | `http://127.0.0.1:11434` | Local Ollama endpoint (localhost only) |
+| `model` | no | `functiongemma:270m` | Ollama model name |
+| `device` | no | `cpu` | `cpu`, `gpu`, or `auto` |
+| `context_length` | no | 1024 | Context window (256-32768) |
+| `max_output_tokens` | no | 32 | Max output tokens (32-8192) |
+| `max_deadline_ms` | no | 30000 | Maximum provisioning budget in ms (worker); hook capped at 7200 |
+| `keep_alive` | no | -1 | Ollama keep_alive (-1 pins runner) |
+| `idle_threshold` | no | 15 | Idle minutes before hibernate (1-1440) |
+| `auto_install` | no | false | Auto-install Ollama if missing |
+
+#### Mode 3 runtime (local Ollama)
+
+A CPU-only 270M model cannot serve the full two-round catalog protocol.
+Mode 3 therefore uses a compact single-round path:
+
+- The registry returns the six lexically ranked candidate IDs for the
+  prompt; the model sees only those typed IDs, never catalog summaries.
+- The request uses Ollama structured outputs with a real JSON schema:
+  `id` is an enum of the candidate IDs plus `none`. The schema is what
+  fixes the 270M model's tendency to echo the prompt's placeholder JSON.
+  `id=none` (or an explicit `decision=abstain`) means ordinary tools are
+  enough.
+- `num_ctx` is `context_length` (default 1024) and `num_predict` is capped
+  at 24, so the runner is not reloaded between the selector and later
+  prompts. `keep_alive: -1` pins the runner.
+- Readiness uses `/api/tags` only (0.5 s timeout). A missing service or
+  model starts one daemon provisioning thread and returns immediately;
+  the prompt falls back to Mode 0 while install/pull continues in the
+  background. There is no 1-token chat probe on the prompt path.
+- The deadline starts after readiness, so provisioning cannot consume the
+  selector's budget.
 
 Rules (enforced by `scripts/adaptive_preflight.py` and its tests):
 
 - A missing file or missing `preflight` section is Mode 0 without a
   diagnosis.
-- `mode` must be the exact integer 0 or 1. Booleans, numeric strings,
-  floats, `2`, `3`, `-1` and other out-of-range values fall back to Mode 0
-  with `preflight_invalid:mode_not_0_or_1` on stderr. Malformed JSON,
+- `mode` must be the exact integer 0, 1, 2 or 3. Booleans, numeric
+  strings, floats, `-1` and other out-of-range values fall back to Mode 0
+  with `preflight_invalid:mode_not_0_1_2_or_3` on stderr. Malformed JSON,
   duplicate fields or a non-object section make the whole `ui.api.json`
   invalid (`ui_api_json_invalid`), which also hides credentialed MCP tools:
   fail closed.
@@ -278,9 +315,12 @@ tool advertised by the gateway. See the supported
 ### Fallbacks and deadline
 
 The whole preflight phase shares one monotonic deadline - 2 seconds by
-default (`AE_PREFLIGHT_DEADLINE_MS`), at most two inference rounds -
-leaving room for the Mode 0 render inside the hosts' 8-10 second hook
-budgets. Late results are discarded. Every failure path (missing or
+default for Modes 0-2 and 7.2 seconds for Mode 3. Modes 0-2 allow at most
+two inference rounds; Mode 3 is single-round. Override the default with
+`AE_PREFLIGHT_DEADLINE_MS` or the Mode 3 `deadline_ms` field; the result
+is bounded to 0.1-8.0 seconds, leaving room for the Mode 0 render inside
+the hosts' 8-10 second hook budgets. Late results are discarded. Every
+failure path (missing or
 broken preflight config, missing key, timeout, HTTP error, refusal, invalid
 JSON, truncation, unprovable selection) renders the legacy candidate
 cards byte-identically and prints one bounded diagnosis line to

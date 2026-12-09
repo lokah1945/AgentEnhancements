@@ -134,23 +134,28 @@ The optional capability-selection preflight (CONTRACT §8.5) is configured in
 the `preflight` section of the same private `ui.api.json`:
 
 ```json
-"preflight": {"mode": 0, "sdk": "", "endpoint": "", "model": "",
-              "api_key_ref": "PREFLIGHT_API_KEY",
-              "provider": "ollama", "device": "cpu",
-              "context_length": 1024, "max_output_tokens": 256}
+"preflight": {"mode": 0},
+"preflight_mode2": {"sdk": "openai", "endpoint": "https://openrouter.ai/api/v1",
+                    "model": "openai/gpt-4o-mini", "api_key_ref": "PREFLIGHT_API_KEY"},
+"preflight_mode3": {"provider": "ollama", "endpoint": "http://127.0.0.1:11434",
+                    "model": "functiongemma:270m", "device": "cpu",
+                    "context_length": 1024, "max_output_tokens": 32,
+                    "max_deadline_ms": 30000, "keep_alive": -1, "idle_threshold": 15}
 ```
 
 `0` (or a missing section) keeps the default discovery cards. `1` uses
 `endpoint` (HTTPS base URL), `sdk` (`openai` or `anthropic`), `model` and the
-key held in `api_keys[api_key_ref]` of this file. `3` uses a local Ollama
-instance (`endpoint` default `http://127.0.0.1:11434`, `model` default
-`functiongemma:270m`, `device` `cpu|gpu|auto`, `context_length`,
-`max_output_tokens`); no API key required. Custom fields are kept but
-unused on mode 0. The former host-native selection mode was removed in AE-003;
-`2` is rejected with `preflight_invalid:mode_not_0_1_or_3` and falls back to
-mode 0. No environment variable, keyring, key file or `model.json` is a
-runtime key or settings source. Every failure falls back to the default cards
-for that turn with one stderr diagnosis line.
+key held in `api_keys[api_key_ref]` of this file. `2` uses a custom HTTPS
+endpoint with `endpoint`, `sdk` (`openai` or `anthropic`), `model`, and
+`api_key_ref`. `3` uses a local Ollama instance (`endpoint` default
+`http://127.0.0.1:11434`, `model` default `functiongemma:270m`, `device`
+`cpu|gpu|auto`, `context_length`, `max_output_tokens`,
+`max_deadline_ms`, `keep_alive`, `idle_threshold`); no API key required.
+Custom fields are kept but unused on mode 0. The former host-native selection
+mode was removed in AE-003; modes 0, 1, 2, 3 are all valid. No environment
+variable, keyring, key file or `model.json` is a runtime key or settings
+source. Every failure falls back to the default cards for that turn with one
+stderr diagnosis line.
 See [ADAPTIVE_PREFLIGHT.md](ADAPTIVE_PREFLIGHT.md) for the full contract,
 protocols, deadlines, verification and the CONTRACT §8.5 deviation note.
 

@@ -76,7 +76,17 @@ class PreflightModeTests(unittest.TestCase):
 
     def test_example_config_has_mode_2_as_custom_endpoint(self):
         text = (UI / "config/ui.api.example.json").read_text(encoding="utf-8")
-        self.assertIn('"mode": 2', text)
+        data = json.loads(text)
+        # New format: mode only in main preflight section
+        self.assertEqual(data["preflight"]["mode"], 0)
+        self.assertIn("preflight_mode2", data)
+        self.assertIn("preflight_mode3", data)
+        # Mode-specific sections should not have 'mode' field
+        self.assertNotIn("mode", data["preflight_mode2"])
+        self.assertNotIn("mode", data["preflight_mode3"])
+        # Old deprecated keys should not exist
+        self.assertNotIn("preflight_mode2_example", data)
+        self.assertNotIn("preflight_mode3_example", data)
         self.assertNotIn("host-native selection", text)
 
     def test_user_docs_advertise_mode_2_as_custom(self):

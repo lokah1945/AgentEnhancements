@@ -521,3 +521,63 @@ def test_preflight_context_mode2_unchanged(monkeypatch, tmp_path):
     assert result.requested_mode == 2
     # notify_mode_change should be called for mode 2 (no-op for Mode 3 lifecycle)
     assert 2 in notify_called
+
+
+# ===== Task 4: Example and docs alignment tests =====
+
+def test_example_configs_have_canonical_preflight_keys():
+    """Both example configs have preflight_mode2 and preflight_mode3 (not *_example)."""
+    import json
+    import jsonschema
+
+    # Load schema
+    with open('unified-integration/config/ui.api.schema.json') as f:
+        schema = json.load(f)
+
+    for path in ['ui.api.example.json', 'unified-integration/config/ui.api.example.json']:
+        with open(path) as f:
+            example = json.load(f)
+        
+        # Should have canonical keys, not *_example
+        assert 'preflight_mode2' in example, f"{path}: missing preflight_mode2"
+        assert 'preflight_mode3' in example, f"{path}: missing preflight_mode3"
+        assert 'preflight_mode2_example' not in example, f"{path}: has deprecated preflight_mode2_example"
+        assert 'preflight_mode3_example' not in example, f"{path}: has deprecated preflight_mode3_example"
+        
+        # Mode 3 block should not have 'mode' key
+        mode3 = example.get('preflight_mode3', {})
+        assert 'mode' not in mode3, f"{path}: preflight_mode3 should not contain 'mode'"
+        
+        # Mode 3 block should have the production key set
+        prod_keys = {'provider', 'endpoint', 'model', 'device', 'context_length', 
+                     'max_output_tokens', 'max_deadline_ms', 'keep_alive', 'idle_threshold'}
+        assert set(mode3.keys()) == prod_keys, f"{path}: preflight_mode3 keys mismatch: {set(mode3.keys())} != {prod_keys}"
+        
+        # Example should validate against schema
+        jsonschema.validate(example, schema)
+
+
+def test_production_config_validates_with_schema():
+    """Real production config validates against schema with 0 errors."""
+    import json
+    import jsonschema
+
+    with open('unified-integration/config/ui.api.schema.json') as f:
+        schema = json.load(f)
+    with open('ui.api.json') as f:
+        prod = json.load(f)
+    
+    jsonschema.validate(prod, schema)
+
+
+def test_docs_mention_max_deadline_ms_and_idle_threshold():
+    """Docs describe the new fields."""
+    import pathlib
+    
+    adaptive_md = pathlib.Path('docs/ADAPTIVE_PREFLIGHT.md').read_text()
+    config_md = pathlib.Path('docs/CONFIGURATION.md').read_text()
+    
+    # Both docs should mention max_deadline_ms and idle_threshold
+    for doc_name, content in [('ADAPTIVE_PREFLIGHT.md', adaptive_md), ('CONFIGURATION.md', config_md)]:
+        assert 'max_deadline_ms' in content, f"{doc_name}: missing max_deadline_ms"
+        assert 'idle_threshold' in content, f"{doc_name}: missing idle_threshold"

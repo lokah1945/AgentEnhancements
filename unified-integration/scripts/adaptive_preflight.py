@@ -92,7 +92,7 @@ def _get_mode3_lifecycle():
             'ensure_worker': ml.ensure_worker,
             'read_state': ml.read_state,
         }
-    except ImportError as e:
+    except Exception as e:  # noqa: BLE001 - a broken lifecycle must not break hooks
         _MODE3_LIFECYCLE_IMPORT_ERROR = e
         _MODE3_LIFECYCLE = {}
     return _MODE3_LIFECYCLE
@@ -574,6 +574,19 @@ def load_model_config(config: Optional[Dict[str, Any]] = None) -> ModelConfig:
             idle_threshold = mode3_doc.get("idle_threshold", idle_threshold)
             keep_alive = mode3_doc.get("keep_alive", keep_alive)
             auto_install = mode3_doc.get("auto_install", auto_install)
+        # Schema default for the compact Mode 3 protocol is 32 tokens.
+        if "max_output_tokens" not in preflight_doc and not (
+                isinstance(mode3_doc, dict)
+                and "max_output_tokens" in mode3_doc):
+            max_output_tokens = 32
+        elif not isinstance(max_output_tokens, int) or isinstance(max_output_tokens, bool):
+            max_output_tokens = 32
+        # Schema default: omitted Mode 3 budgets use the documented 30 s
+        # ceiling. An explicit 0 or the deprecated alias still wins.
+        if not any(key in preflight_doc for key in ("max_deadline_ms", "deadline_ms")) \
+                and not any(key in (mode3_doc if isinstance(mode3_doc, dict) else {})
+                            for key in ("max_deadline_ms", "deadline_ms")):
+            max_deadline_ms = 30000
 
     # Create base config and apply smart defaults
     base_config = ModelConfig(
@@ -1792,8 +1805,9 @@ def preflight_context(
             raise PreflightError("registry_changed")
         if deadline.expired:
             raise PreflightError("timeout")
-        # Mark model as loaded after successful package render
-        _touch_lifecycle_used(config)
+        # Mark the local model as loaded only after a successful Mode 3 render.
+        if config.mode == MODE_LOCAL:
+            _touch_lifecycle_used(config)
         return PreflightResult(
             context=context,
             requested_mode=config.mode,
@@ -1826,35 +1840,32 @@ def preflight_context(
 
 def _notify_lifecycle_mode_change(mode: int, config: Any = None, snapshot: Optional[Dict[str, Any]] = None) -> None:
     """Notify lifecycle module of mode change. No-op if lifecycle not available."""
-    lifecycle = _get_mode3_lifecycle()
-    notify = lifecycle.get('notify_mode_change')
-    if notify:
-        try:
+    try:
+        notify = _get_mode3_lifecycle().get('notify_mode_change')
+        if notify:
             notify(mode, config, snapshot)
-        except Exception:
-            pass  # Lifecycle failure must never affect preflight output
+    except Exception:
+        pass  # Lifecycle failure must never affect preflight output
 
 
 def _ensure_lifecycle_worker(config: Any) -> None:
     """Ensure background worker is running for Mode 3. No-op if lifecycle not available."""
-    lifecycle = _get_mode3_lifecycle()
-    ensure_worker = lifecycle.get('ensure_worker')
-    if ensure_worker:
-        try:
+    try:
+        ensure_worker = _get_mode3_lifecycle().get('ensure_worker')
+        if ensure_worker:
             ensure_worker(config)
-        except Exception:
-            pass  # Worker failure must never affect preflight output
+    except Exception:
+        pass  # Worker failure must never affect preflight output
 
 
 def _touch_lifecycle_used(config: Any) -> None:
     """Mark model as loaded after successful package render. No-op if lifecycle not available."""
-    lifecycle = _get_mode3_lifecycle()
-    touch_used = lifecycle.get('touch_used')
-    if touch_used:
-        try:
+    try:
+        touch_used = _get_mode3_lifecycle().get('touch_used')
+        if touch_used:
             touch_used(config)
-        except Exception:
-            pass  # Lifecycle failure must never affect preflight output
+    except Exception:
+        pass  # Lifecycle failure must never affect preflight output
 
 
 def status_report() -> Dict[str, Any]:

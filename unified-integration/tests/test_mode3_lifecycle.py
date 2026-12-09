@@ -33,7 +33,12 @@ PROD_LIKE_MODE3 = {
 
 @pytest.fixture(autouse=True)
 def isolated_api_file(tmp_path, monkeypatch):
-    """Point every test at a temp config; production ui.api.json is off-limits."""
+    """Point every test at temp config/state; production files are off-limits.
+
+    Also stubs the lifecycle lookup so preflight_context never spawns the
+    real detached ``--daemon`` worker (worker behavior is covered by the
+    dedicated worker_loop tests that call ml.worker_loop directly).
+    """
     path = tmp_path / "ui.api.json"
     path.write_text(
         json.dumps({"version": 2, "preflight": {"mode": 0},
@@ -41,7 +46,23 @@ def isolated_api_file(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     monkeypatch.setenv("AGENT_ENHANCEMENTS_API_FILE", str(path))
-    return path
+    monkeypatch.setenv("AGENT_ENHANCEMENTS_STATE_DIR", str(tmp_path / "state"))
+    import mode3_lifecycle as ml
+    # Stub the lifecycle lookup so preflight_context never spawns the real
+    # detached ``--daemon`` worker (worker behavior is covered by the
+    # dedicated worker_loop tests that call ml.worker_loop directly).
+    # notify/touch/read delegate to ml so existing monkeypatch-then-call
+    # tests keep working; ensure_worker is a no-op to avoid spawning daemons.
+    _stub = {
+        'notify_mode_change': lambda *a, **k: ml.notify_mode_change(*a, **k),
+        'touch_used': lambda *a, **k: ml.touch_used(*a, **k),
+        'ensure_worker': lambda *a, **k: False,
+        'read_state': lambda *a, **k: ml.read_state(*a, **k),
+    }
+    monkeypatch.setattr(ap, '_get_mode3_lifecycle', lambda: _stub)
+    ap._reset_mode3_lifecycle_cache()
+    yield path
+    ap._reset_mode3_lifecycle_cache()
 
 
 def _write_config(path, **sections):
@@ -107,6 +128,14 @@ def test_idle_threshold_is_parsed_and_clamped_to_minutes():
     # bool is an int subclass; it is not a valid minute count.
     assert _mode3_config(idle_threshold=True).idle_threshold == 15
     assert _mode3_config(idle_threshold="15").idle_threshold == 15
+
+
+def test_mode3_schema_defaults_for_omitted_keys():
+    """Omitted Mode 3 keys use the documented schema defaults."""
+    cfg = ap.load_model_config({"preflight": {"mode": 3}})
+    assert cfg.max_output_tokens == 32
+    assert cfg.max_deadline_ms == 30000
+    assert ap.mode3_provisioning_budget_seconds(cfg) == 30.0
 
 
 def test_legacy_mode3_deadline_ms_still_parsed(monkeypatch):
@@ -226,8 +255,9 @@ def test_notify_mode_change_sets_shutdown_requested(tmp_path):
     state = read_state(state_dir)
     assert state["mode"] == 0
     assert state["shutdown_requested"] is True
-    # ae_loaded should be cleared on shutdown
-    assert state.get("ae_loaded") is not True
+    # The worker still needs ae_loaded=True to perform the unload; it clears
+    # the flag itself after POSTing keep_alive: 0.
+    assert state["ae_loaded"] is True
 
 
 def test_notify_mode_change_noop_for_non_3_modes(tmp_path):
@@ -286,8 +316,11 @@ def test_unload_model_requires_loopback_and_ae_loaded(tmp_path, monkeypatch):
     result = unload_model(state_dir=state_dir)
     assert result is True
     assert len(calls) == 1
-    assert "keep_alive" in str(calls[0]["data"])
-    assert "0" in str(calls[0]["data"])
+    import mode3_lifecycle as ml
+    payload = json.loads(calls[0]["data"])
+    assert calls[0]["url"] == "http://127.0.0.1:11434/api/generate"
+    assert payload == {"model": "test-model", "keep_alive": 0, "stream": False}
+    assert calls[0]["timeout"] == ml.OLLAMA_UNLOAD_TIMEOUT
 
 
 def test_ensure_worker_does_not_spawn_twice(tmp_path, monkeypatch):
@@ -486,7 +519,7 @@ def test_preflight_context_mode0_unchanged(monkeypatch, tmp_path):
 
 
 def test_preflight_context_mode2_unchanged(monkeypatch, tmp_path):
-    """Mode 2 produces unchanged context and never calls Mode 3 lifecycle."""
+    """Mode 2 success keeps its own output and never touches Mode 3 state."""
     import adaptive_preflight as ap
     monkeypatch.setenv('AGENT_ENHANCEMENTS_API_FILE', str(tmp_path / 'ui.api.json'))
 
@@ -505,79 +538,323 @@ def test_preflight_context_mode2_unchanged(monkeypatch, tmp_path):
         "connections": {}, "mcp": {}
     }))
 
-    # Track lifecycle calls - need to reset cache and patch cached dict
     ap._reset_mode3_lifecycle_cache()
     import mode3_lifecycle as ml
-    notify_called = []
-    def mock_notify(mode, config=None, snapshot=None, state_dir=None):
-        notify_called.append(mode)
-    monkeypatch.setattr(ml, 'notify_mode_change', mock_notify)
-    lifecycle_cache = ap._get_mode3_lifecycle()
-    if lifecycle_cache:
-        lifecycle_cache['notify_mode_change'] = mock_notify
+    calls = []
+    monkeypatch.setattr(ml, 'notify_mode_change', lambda *a, **k: calls.append('notify'))
+    monkeypatch.setattr(ml, 'touch_used', lambda *a, **k: calls.append('touch'))
+    monkeypatch.setattr(ml, 'ensure_worker', lambda *a, **k: calls.append('ensure'))
+    monkeypatch.setattr(ml, 'unload_model', lambda *a, **k: calls.append('unload'))
+    monkeypatch.setattr(ap, 'call_model', lambda *a, **k: {
+        "decision": "selected", "items": [{"id": "skill:pdf"}],
+    })
+    monkeypatch.setattr(ap, 'build_package', lambda selection, **kw: ([object()], []))
+    monkeypatch.setattr(ap, 'render_package', lambda items, revision: 'MODE2-CONTEXT')
 
     result = ap.preflight_context('opencode', 'hello world', {}, lambda a,p: '[MODE0]')
 
     assert result.requested_mode == 2
-    # notify_mode_change should be called for mode 2 (no-op for Mode 3 lifecycle)
-    assert 2 in notify_called
+    assert result.effective_mode == 2
+    assert result.context == 'MODE2-CONTEXT'
+    assert calls == ['notify']  # mode-change check only, no Mode 3 work
+
+
+def test_preflight_context_mode1_abstains_without_mode3_work(monkeypatch, tmp_path):
+    """Mode 1 abstains as before and never provisions or unloads."""
+    import adaptive_preflight as ap
+    monkeypatch.setenv('AGENT_ENHANCEMENTS_API_FILE', str(tmp_path / 'ui.api.json'))
+    (tmp_path / 'ui.api.json').write_text(json.dumps({
+        "version": 2,
+        "preflight": {"mode": 1},
+        "api_keys": {}, "connections": {}, "mcp": {}
+    }))
+
+    ap._reset_mode3_lifecycle_cache()
+    import mode3_lifecycle as ml
+    calls = []
+    monkeypatch.setattr(ml, 'notify_mode_change', lambda *a, **k: calls.append('notify'))
+    monkeypatch.setattr(ml, 'ensure_worker', lambda *a, **k: calls.append('ensure'))
+    monkeypatch.setattr(ml, 'unload_model', lambda *a, **k: calls.append('unload'))
+    monkeypatch.setattr(ml, 'touch_used', lambda *a, **k: calls.append('touch'))
+
+    result = ap.preflight_context('opencode', 'hello world', {}, lambda a,p: '[MODE0]')
+
+    assert result.requested_mode == 1
+    assert result.effective_mode == 1
+    assert result.context == ''
+    assert calls == ['notify']
+
+
+def test_broken_lifecycle_cannot_break_any_mode(monkeypatch, tmp_path):
+    """A raising lifecycle lookup must not change Mode 0 or Mode 2 output."""
+    import adaptive_preflight as ap
+    monkeypatch.setenv('AGENT_ENHANCEMENTS_API_FILE', str(tmp_path / 'ui.api.json'))
+    (tmp_path / 'ui.api.json').write_text(json.dumps({
+        "version": 2,
+        "preflight": {"mode": 2},
+        "preflight_mode2": {
+            "endpoint": "https://example.test/v1", "sdk": "openai",
+            "model": "test-model", "api_key_ref": "KEY", "deadline_ms": 2000,
+        },
+        "api_keys": {"KEY": ["test-key"]},
+        "connections": {}, "mcp": {}
+    }))
+    monkeypatch.setattr(ap, '_get_mode3_lifecycle',
+                        lambda: (_ for _ in ()).throw(RuntimeError('broken')))
+    monkeypatch.setattr(ap, 'call_model', lambda *a, **k: {"decision": "abstain"})
+
+    mode2 = ap.preflight_context('opencode', 'hello world', {}, lambda a,p: '[MODE0]')
+    assert mode2.effective_mode == 2
+
+    monkeypatch.setenv('AGENT_ENHANCEMENTS_API_FILE', str(tmp_path / 'mode0.json'))
+    (tmp_path / 'mode0.json').write_text(json.dumps({
+        "version": 2, "preflight": {"mode": 0},
+        "api_keys": {}, "connections": {}, "mcp": {}
+    }))
+    mode0 = ap.preflight_context('opencode', 'hello world', {}, lambda a,p: '[MODE0]')
+    assert mode0.effective_mode == 0
+    assert mode0.context == '[MODE0]'
+
+
+# ===== Fix round: worker execution and hibernation tests =====
+
+def _worker_env(monkeypatch, endpoint='http://127.0.0.1:11434', model='functiongemma:270m'):
+    monkeypatch.setenv('MODE3_WORKER_ENDPOINT', endpoint)
+    monkeypatch.setenv('MODE3_WORKER_MODEL', model)
+    monkeypatch.setenv('MODE3_WORKER_IDLE_THRESHOLD', '15')
+    monkeypatch.setenv('MODE3_WORKER_MAX_DEADLINE_MS', '30000')
+    monkeypatch.setenv('MODE3_WORKER_AUTO_INSTALL', 'false')
+
+
+def _mock_unload_http(monkeypatch, ml):
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        calls.append(json.loads(req.data))
+        class FakeResp:
+            def read(self): return b'{"status": "success"}'
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+        return FakeResp()
+
+    monkeypatch.setattr(ml.urllib.request, 'urlopen', fake_urlopen)
+    return calls
+
+
+def test_worker_loop_unloads_and_exits_on_shutdown(tmp_path, monkeypatch):
+    """The daemon must actually execute, unload once, and clear state."""
+    import mode3_lifecycle as ml
+    state_dir = tmp_path / 'runtime'
+    calls = _mock_unload_http(monkeypatch, ml)
+    _worker_env(monkeypatch)
+    ml.write_state({'mode': 3, 'ae_loaded': True, 'shutdown_requested': True,
+                    'endpoint': 'http://127.0.0.1:11434',
+                    'model': 'functiongemma:270m'}, state_dir)
+
+    ml.worker_loop(once=True, state_dir=state_dir)
+
+    assert len(calls) == 1
+    assert calls[0]['keep_alive'] == 0
+    assert ml.read_state(state_dir) == {}
+
+
+def test_worker_loop_hibernates_after_idle_threshold(tmp_path, monkeypatch):
+    import time as _time
+    import mode3_lifecycle as ml
+    state_dir = tmp_path / 'runtime'
+    calls = _mock_unload_http(monkeypatch, ml)
+    _worker_env(monkeypatch)
+    ml.write_state({'mode': 3, 'ae_loaded': True, 'shutdown_requested': False,
+                    'last_used': _time.time() - 16 * 60,
+                    'endpoint': 'http://127.0.0.1:11434',
+                    'model': 'functiongemma:270m'}, state_dir)
+
+    ml.worker_loop(once=True, state_dir=state_dir)
+
+    assert len(calls) == 1
+    assert ml.read_state(state_dir) == {}
+
+
+def test_worker_loop_once_without_state_returns(tmp_path, monkeypatch):
+    """--once must not spin forever when no state exists yet."""
+    import mode3_lifecycle as ml
+    monkeypatch.setattr(ml.time, 'sleep',
+                        lambda *_: (_ for _ in ()).throw(AssertionError('slept')))
+    ml.worker_loop(once=True, state_dir=tmp_path / 'runtime')
+
+
+def test_hibernation_stops_background_monitors(tmp_path, monkeypatch):
+    import mode3_lifecycle as ml
+    import mode3_auto_provision as mp
+    stopped = []
+    monkeypatch.setattr(mp, 'stop_all_monitors', lambda: stopped.append(True))
+    _mock_unload_http(monkeypatch, ml)
+    _worker_env(monkeypatch)
+    ml.write_state({'mode': 3, 'ae_loaded': True, 'shutdown_requested': True,
+                    'endpoint': 'http://127.0.0.1:11434',
+                    'model': 'functiongemma:270m'}, tmp_path / 'runtime')
+
+    ml.worker_loop(once=True, state_dir=tmp_path / 'runtime')
+
+    assert stopped == [True]
+
+
+def test_ensure_model_ready_respects_worker_budget(monkeypatch, tmp_path):
+    """A slow provisioning attempt is abandoned at max_deadline_ms."""
+    import time as _time
+    import mode3_lifecycle as ml
+    import mode3_auto_provision as mp
+
+    def slow(*args, **kwargs):
+        _time.sleep(2.0)
+        return mp.ProvisionResult(True, "late")
+
+    monkeypatch.setattr(mp, 'ensure_model_ready_for_preflight', slow)
+
+    class Cfg:
+        max_deadline_ms = 100
+        auto_install = False
+
+    started = _time.monotonic()
+    assert ml._ensure_model_ready(Cfg(), tmp_path / 'runtime') is False
+    elapsed = _time.monotonic() - started
+    assert elapsed < 1.0
+    assert ml.read_state(tmp_path / 'runtime') == {}
+
+
+def test_worker_budget_defaults_to_thirty_seconds(monkeypatch):
+    import mode3_lifecycle as ml
+
+    class Cfg:
+        max_deadline_ms = 0
+
+    assert ml._worker_budget_seconds(Cfg()) == 30.0
+    Cfg.max_deadline_ms = 30000
+    assert ml._worker_budget_seconds(Cfg()) == 30.0
+    Cfg.max_deadline_ms = 5000
+    assert ml._worker_budget_seconds(Cfg()) == 5.0
+
+
+def test_worker_loop_once_with_mode0_returns(tmp_path, monkeypatch):
+    """--once must not spin when the state says another mode is selected."""
+    import mode3_lifecycle as ml
+    state_dir = tmp_path / 'runtime'
+    ml.write_state({'mode': 0, 'shutdown_requested': False}, state_dir)
+    monkeypatch.setattr(ml.time, 'sleep',
+                        lambda *_: (_ for _ in ()).throw(AssertionError('slept')))
+    ml.worker_loop(once=True, state_dir=state_dir)
+
+
+def test_second_worker_exits_immediately_when_lock_is_held(tmp_path, monkeypatch):
+    """A queued daemon must not block on the worker lock."""
+    import mode3_lifecycle as ml
+    state_dir = tmp_path / 'runtime'
+    ml.write_state({'mode': 3, 'shutdown_requested': True, 'ae_loaded': False},
+                   state_dir)
+    held = ml._acquire_lock(ml._get_worker_lock_file(state_dir), blocking=True)
+    try:
+        monkeypatch.setattr(ml.time, 'sleep',
+                            lambda *_: (_ for _ in ()).throw(AssertionError('slept')))
+        ml.worker_loop(once=True, state_dir=state_dir)
+    finally:
+        ml._release_lock(held)
+
+
+def test_state_concurrent_writers_do_not_lose_updates(tmp_path):
+    """Many processes/threads merge distinct keys without losing any."""
+    import threading
+    from mode3_lifecycle import read_state, write_state
+    state_dir = tmp_path / 'runtime'
+
+    def writer(index):
+        for tick in range(20):
+            write_state({f'k{index}_{tick}': tick}, state_dir)
+
+    threads = [threading.Thread(target=writer, args=(i,)) for i in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    state = read_state(state_dir)
+    merged = [key for key in state if key.startswith('k')]
+    assert len(merged) == 160
 
 
 # ===== Task 4: Example and docs alignment tests =====
 
+_REPO_ROOT = _TESTS_DIR.parents[1]
+
+
 def test_example_configs_have_canonical_preflight_keys():
     """Both example configs have preflight_mode2 and preflight_mode3 (not *_example)."""
-    import json
     import jsonschema
 
-    # Load schema
-    with open('unified-integration/config/ui.api.schema.json') as f:
-        schema = json.load(f)
+    schema = json.loads((_REPO_ROOT / 'unified-integration/config/ui.api.schema.json')
+                        .read_text(encoding='utf-8'))
 
-    for path in ['ui.api.example.json', 'unified-integration/config/ui.api.example.json']:
-        with open(path) as f:
-            example = json.load(f)
-        
+    for path in [_REPO_ROOT / 'ui.api.example.json',
+                 _REPO_ROOT / 'unified-integration/config/ui.api.example.json']:
+        example = json.loads(path.read_text(encoding='utf-8'))
+
         # Should have canonical keys, not *_example
         assert 'preflight_mode2' in example, f"{path}: missing preflight_mode2"
         assert 'preflight_mode3' in example, f"{path}: missing preflight_mode3"
         assert 'preflight_mode2_example' not in example, f"{path}: has deprecated preflight_mode2_example"
         assert 'preflight_mode3_example' not in example, f"{path}: has deprecated preflight_mode3_example"
-        
+
         # Mode 3 block should not have 'mode' key
         mode3 = example.get('preflight_mode3', {})
         assert 'mode' not in mode3, f"{path}: preflight_mode3 should not contain 'mode'"
-        
-        # Mode 3 block should have the production key set
-        prod_keys = {'provider', 'endpoint', 'model', 'device', 'context_length', 
+
+        # Mode 3 block should have the production key set and values
+        prod_keys = {'provider', 'endpoint', 'model', 'device', 'context_length',
                      'max_output_tokens', 'max_deadline_ms', 'keep_alive', 'idle_threshold'}
         assert set(mode3.keys()) == prod_keys, f"{path}: preflight_mode3 keys mismatch: {set(mode3.keys())} != {prod_keys}"
-        
+        assert mode3['max_output_tokens'] == 32, f"{path}: max_output_tokens drifted"
+        assert mode3['max_deadline_ms'] == 30000, f"{path}: max_deadline_ms drifted"
+        assert mode3['keep_alive'] == -1, f"{path}: keep_alive drifted"
+        assert mode3['idle_threshold'] == 15, f"{path}: idle_threshold drifted"
+
         # Example should validate against schema
         jsonschema.validate(example, schema)
 
 
+def test_example_copies_are_byte_identical():
+    """The two example copies must never drift."""
+    import hashlib
+    hashes = {
+        hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in (_REPO_ROOT / 'ui.api.example.json',
+                  _REPO_ROOT / 'unified-integration/config/ui.api.example.json')
+    }
+    assert len(hashes) == 1
+
+
 def test_production_config_validates_with_schema():
     """Real production config validates against schema with 0 errors."""
-    import json
     import jsonschema
 
-    with open('unified-integration/config/ui.api.schema.json') as f:
-        schema = json.load(f)
-    with open('ui.api.json') as f:
-        prod = json.load(f)
-    
-    jsonschema.validate(prod, schema)
+    prod_path = _REPO_ROOT / 'ui.api.json'
+    if not prod_path.exists():
+        pytest.skip('ui.api.json is gitignored and absent on fresh checkouts')
+    schema = json.loads((_REPO_ROOT / 'unified-integration/config/ui.api.schema.json')
+                        .read_text(encoding='utf-8'))
+    jsonschema.validate(json.loads(prod_path.read_text(encoding='utf-8')), schema)
 
 
 def test_docs_mention_max_deadline_ms_and_idle_threshold():
-    """Docs describe the new fields."""
-    import pathlib
-    
-    adaptive_md = pathlib.Path('docs/ADAPTIVE_PREFLIGHT.md').read_text()
-    config_md = pathlib.Path('docs/CONFIGURATION.md').read_text()
-    
-    # Both docs should mention max_deadline_ms and idle_threshold
+    """Docs describe the new fields and the Mode 3 deadline contract."""
+    adaptive_md = (_REPO_ROOT / 'docs/ADAPTIVE_PREFLIGHT.md').read_text(encoding='utf-8')
+    config_md = (_REPO_ROOT / 'docs/CONFIGURATION.md').read_text(encoding='utf-8')
+
     for doc_name, content in [('ADAPTIVE_PREFLIGHT.md', adaptive_md), ('CONFIGURATION.md', config_md)]:
         assert 'max_deadline_ms' in content, f"{doc_name}: missing max_deadline_ms"
         assert 'idle_threshold' in content, f"{doc_name}: missing idle_threshold"
+
+    # The deadline paragraph must describe the worker budget and the small hook cap.
+    assert 'min(max_deadline_ms / 1000, 7.2 s)' in adaptive_md
+    assert 'deprecated Mode 3 alias' in adaptive_md
+    # Mode 2, not Mode 1, is the custom endpoint.
+    assert 'Mode 1 (custom selector' not in config_md
+    assert 'Protocol details (Mode 1; historically Mode 2)' not in adaptive_md

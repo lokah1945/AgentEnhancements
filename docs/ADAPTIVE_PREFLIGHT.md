@@ -1,7 +1,7 @@
 ---
 title: Adaptive Preflight Capability Selection
 version: 1.6
-last_updated: 2026-12-04
+last_updated: 2026-12-10
 audience: users, maintainers
 ---
 
@@ -49,7 +49,8 @@ One selector role, four implemented modes, one validated package:
   - **Model used by the selector:** The local model configured in
     `ui.api.json` `preflight` section (default: `functiongemma:270m`).
   - **Endpoint:** `http://127.0.0.1:11434` (default, localhost only).
-  - **Auto-provisions** Ollama (installs, starts service, pulls model).
+  - **Auto-provisions** Ollama (starts the service and pulls the model;
+    installing Ollama requires `auto_install: true`).
   - **No API key required.**
 
 - **Retired:** host-native selection (previously Mode 1 in AE-003) is now Mode 1.
@@ -161,8 +162,9 @@ Mode 3 therefore uses a compact single-round path:
   prompts. `keep_alive: -1` pins the runner.
 - Readiness uses `/api/tags` only (0.5 s timeout). A missing service or
   model starts one daemon provisioning thread and returns immediately;
-  the prompt falls back to Mode 0 while install/pull continues in the
-  background. There is no 1-token chat probe on the prompt path.
+  the prompt falls back to Mode 0 while service start/pull (and install
+  only with `auto_install: true`) continues in the background. There is
+  no 1-token chat probe on the prompt path.
 - The deadline starts after readiness, so provisioning cannot consume the
   selector's budget.
 
@@ -176,18 +178,20 @@ Rules (enforced by `scripts/adaptive_preflight.py` and its tests):
   duplicate fields or a non-object section make the whole `ui.api.json`
   invalid (`ui_api_json_invalid`), which also hides credentialed MCP tools:
   fail closed.
-- Mode 1 additionally requires `endpoint` (an HTTPS base URL without
+- Mode 2 additionally requires `endpoint` (an HTTPS base URL without
   credentials or fragments), `sdk` (`openai` or `anthropic`), a non-empty
   `model` and an `api_key_ref` naming an `api_keys` reference (default
   `PREFLIGHT_API_KEY`). On Mode 0 these fields are stored but ignored,
-  so switching modes never loses the custom setup.
+  so switching modes never loses the custom setup. Mode 1 needs no
+  endpoint, SDK, model or key: it routes selection to the host agent's
+  own model.
 - Each selector invocation uses one validated snapshot for its endpoint,
   key and prompt redaction. Save configuration with an atomic replacement
   to apply edits to subsequent prompts.
 - A legacy `.agentenhancements/config/model.json` is no longer read;
   `api_config.py migrate` imports it once (see below).
 
-#### Protocol details (Mode 1; historically Mode 2)
+#### Protocol details (Mode 2; historically Mode 1 in AE-003)
 
 - `sdk: "openai"` - Chat Completions at `<endpoint>/chat/completions`
   (OpenAI-compatible; for OpenRouter use `https://openrouter.ai/api/v1`).
@@ -204,7 +208,7 @@ Rules (enforced by `scripts/adaptive_preflight.py` and its tests):
 - Redirects are refused: the validated origin must not silently move.
 - `temperature` is 0 and output is capped at 500 tokens.
 
-#### Credentials (Mode 1; historically Mode 2)
+#### Credentials (Mode 2; historically Mode 1 in AE-003)
 
 The key is `api_keys[api_key_ref]` in the same `ui.api.json` (an array;
 one key is chosen per prompt, round-robin when several are listed). It is
@@ -222,12 +226,13 @@ attempt. Status reports `api_key_unavailable` and effective Mode 0.
 
 #### Retired host-native mode (historical)
 
-Host-native selection was previously labelled Mode 1. No shipped adapter ever
-supplied `ae_native_selection`; Claude Code and Codex expose no pre-inference
-selection surface, and OpenCode/Hermes were unsupported. Commit `095fc19d`
-removed the mode rather than leave a configuration that always fell back. A
-payload with `ae_native_selection` is now ignored; configure Mode 0 or Mode 1
-(custom endpoint). Selector IDs resolve only by their exact typed registry ID,
+An earlier AE release exposed a separate host-native selection payload. No
+shipped adapter ever supplied `ae_native_selection`; Claude Code and Codex
+expose no pre-inference selection surface, and OpenCode/Hermes were
+unsupported. Commit `095fc19d` removed that payload rather than leave a
+configuration that always fell back. A payload with `ae_native_selection`
+is now ignored; configure Mode 0 or Mode 2 (custom endpoint). Mode 1 is
+the native mode that routes selection to the host agent's own model. Selector IDs resolve only by their exact typed registry ID,
 and every failure falls back to Mode 0 for that turn.
 
 ### Output contract
@@ -317,9 +322,12 @@ tool advertised by the gateway. See the supported
 The whole preflight phase shares one monotonic deadline - 2 seconds by
 default for Modes 0-2 and 7.2 seconds for Mode 3. Modes 0-2 allow at most
 two inference rounds; Mode 3 is single-round. Override the default with
-`AE_PREFLIGHT_DEADLINE_MS` or the Mode 3 `deadline_ms` field; the result
-is bounded to 0.1-8.0 seconds, leaving room for the Mode 0 render inside
-the hosts' 8-10 second hook budgets. Late results are discarded. Every
+`AE_PREFLIGHT_DEADLINE_MS`; for Mode 3 the hook uses
+`min(max_deadline_ms / 1000, 7.2 s)`, while the detached provisioning
+worker gets the full `max_deadline_ms` budget (30 s in production).
+Modes 0-2 are bounded to 0.1-8.0 seconds and Mode 3 to 0.1-7.2 seconds,
+leaving room for the Mode 0 render inside the hosts' 8-10 second hook
+budgets. The older `deadline_ms` field remains a deprecated Mode 3 alias. Late results are discarded. Every
 failure path (missing or
 broken preflight config, missing key, timeout, HTTP error, refusal, invalid
 JSON, truncation, unprovable selection) renders the legacy candidate
@@ -367,7 +375,7 @@ Columns: requested/effective mode; selector/main-agent requests; main-agent
 catalog searches; detail reads; prompt-slot / AE cold-start tokens.
 
 Historical labels: in the table below, mode `2` is the pre-AE-003 label for
-today's mode 1 (custom selector). These are archived measurements, not a claim
+today's mode 2 (custom selector). These are archived measurements, not a claim
 that `mode: 2` is currently accepted.
 
 | Mode | Scenario | Sel/main req | Searches | Reads | Slot/cold tokens |

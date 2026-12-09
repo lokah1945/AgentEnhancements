@@ -115,13 +115,10 @@ def prompt_context(agent: str, prompt: str, event: dict) -> str:
         return skill_context(agent, prompt)
     config = load_model_config()
     if config.mode == MODE_DISABLED and not config.diagnosis:
-        # Notify lifecycle of mode 0 (no-op safe)
+        # Notify lifecycle of mode 0 (no-op safe; shared guarded helper)
         try:
-            from adaptive_preflight import _get_mode3_lifecycle
-            lifecycle = _get_mode3_lifecycle()
-            notify = lifecycle.get('notify_mode_change')
-            if notify:
-                notify(0, config, None)
+            from adaptive_preflight import _notify_lifecycle_mode_change
+            _notify_lifecycle_mode_change(0, config, None)
         except Exception:
             pass
         return skill_context(agent, prompt)

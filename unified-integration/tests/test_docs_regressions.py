@@ -66,7 +66,7 @@ class IntegrationTreeTests(unittest.TestCase):
 
 
 class PreflightModeTests(unittest.TestCase):
-    """Schema and user docs must match the implemented 0/1/3 mode contract."""
+    """Schema and user docs must match the implemented 0/1/2/3 mode contract."""
 
     def test_schema_enum_matches_implemented_modes(self):
         schema = json.loads((UI / "config/ui.api.schema.json").read_text())
@@ -74,7 +74,7 @@ class PreflightModeTests(unittest.TestCase):
         # Modes: 0=disabled, 1=native/host agent, 2=custom endpoint, 3=local Ollama
         self.assertEqual(mode["enum"], [0, 1, 2, 3])
 
-    def test_example_config_has_mode_2_as_custom_endpoint(self):
+    def test_example_config_uses_canonical_mode_sections(self):
         text = (UI / "config/ui.api.example.json").read_text(encoding="utf-8")
         data = json.loads(text)
         # New format: mode only in main preflight section

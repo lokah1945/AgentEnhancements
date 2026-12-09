@@ -143,11 +143,11 @@ the `preflight` section of the same private `ui.api.json`:
                     "max_deadline_ms": 30000, "keep_alive": -1, "idle_threshold": 15}
 ```
 
-`0` (or a missing section) keeps the default discovery cards. `1` uses
-`endpoint` (HTTPS base URL), `sdk` (`openai` or `anthropic`), `model` and the
-key held in `api_keys[api_key_ref]` of this file. `2` uses a custom HTTPS
-endpoint with `endpoint`, `sdk` (`openai` or `anthropic`), `model`, and
-`api_key_ref`. `3` uses a local Ollama instance (`endpoint` default
+`0` (or a missing section) keeps the default discovery cards. `1` uses the
+host agent's own model; no endpoint or key is needed. `2` uses a custom
+HTTPS endpoint with `endpoint` (HTTPS base URL), `sdk` (`openai` or
+`anthropic`), `model`, and the key held in `api_keys[api_key_ref]` of this
+file. `3` uses a local Ollama instance (`endpoint` default
 `http://127.0.0.1:11434`, `model` default `functiongemma:270m`, `device`
 `cpu|gpu|auto`, `context_length`, `max_output_tokens`,
 `max_deadline_ms`, `keep_alive`, `idle_threshold`); no API key required.
@@ -394,7 +394,7 @@ recognized authentication fields and configured credentials. Authenticated
 embeddings/vision requests refuse redirects. Public arXiv/news response
 caches also use private storage below `AGENT_MEMORY_ROOT`.
 
-Preflight Mode 1 (custom selector; historically Mode 2) transmits the bounded,
+Preflight Mode 2 (custom selector; historically Mode 1 in AE-003) transmits the bounded,
 redacted user prompt and public capability metadata to the configured endpoint.
 Redaction protects known
 credential values and recognizable authentication patterns; it does not

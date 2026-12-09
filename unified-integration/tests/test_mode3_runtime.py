@@ -22,6 +22,23 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 import adaptive_preflight as ap
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_lifecycle(tmp_path, monkeypatch):
+    """Keep runtime tests off production state and out of the real worker.
+
+    test_mode3_runtime.py exercises preflight_context for Mode 3, which would
+    otherwise call the real lifecycle ``ensure_worker`` and spawn a detached
+    ``--daemon`` process against the production state dir. Lifecycle behavior
+    is covered by test_mode3_lifecycle.py; here it is a no-op.
+    """
+    monkeypatch.setenv("AGENT_ENHANCEMENTS_STATE_DIR", str(tmp_path / "state"))
+    ap._reset_mode3_lifecycle_cache()
+    monkeypatch.setattr(ap, "_get_mode3_lifecycle", lambda: {})
+    ap._reset_mode3_lifecycle_cache()
+    yield
+    ap._reset_mode3_lifecycle_cache()
+
+
 class FakeRegistry:
     """Fixed candidate cards + request log."""
 

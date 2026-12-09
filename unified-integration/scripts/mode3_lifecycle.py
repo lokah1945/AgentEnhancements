@@ -20,12 +20,13 @@ import fcntl
 import hashlib
 import json
 import os
-import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -62,12 +63,6 @@ def _get_worker_lock_file(state_dir: Optional[Path] = None) -> Path:
     return (state_dir or _get_state_dir()) / 'mode3-lifecycle.worker.lock'
 
 
-# For backward compatibility and tests
-STATE_DIR = _get_state_dir()
-STATE_FILE = _get_state_file()
-STATE_LOCK_FILE = _get_state_lock_file()
-WORKER_LOCK_FILE = _get_worker_lock_file()
-
 # Worker poll interval: min(15s, max(1s, idle_threshold * 60 / 4))
 DEFAULT_IDLE_THRESHOLD_MIN = 15
 MIN_POLL_INTERVAL = 1
@@ -75,6 +70,23 @@ MAX_POLL_INTERVAL = 15
 
 # Ollama API timeouts
 OLLAMA_UNLOAD_TIMEOUT = 2.0
+
+# Fallback provisioning ceiling when max_deadline_ms is absent or zero.
+DEFAULT_WORKER_BUDGET_SECONDS = 30.0
+
+
+@dataclass
+class _WorkerConfig:
+    """Config snapshot passed to the detached worker via the environment."""
+    endpoint: str
+    model: str
+    idle_threshold: int
+    max_deadline_ms: int
+    auto_install: bool
+    context_length: int = 1024
+    max_output_tokens: int = 32
+    device: str = 'cpu'
+    keep_alive: Any = -1
 
 
 # ---------------------------------------------------------------------------
@@ -165,6 +177,16 @@ def write_state(patch: Dict[str, Any], state_dir: Optional[Path] = None) -> Dict
         _release_lock(fd)
 
 
+def clear_state(state_dir: Optional[Path] = None) -> None:
+    """Atomically remove all lifecycle state (hibernation completed)."""
+    lock_file = _get_state_lock_file(state_dir)
+    fd = _acquire_lock(lock_file)
+    try:
+        _write_state_file({}, state_dir)
+    finally:
+        _release_lock(fd)
+
+
 def config_fingerprint(snapshot: Dict[str, Any]) -> str:
     """
     Compute a fingerprint of the Mode 3 config that matters for provisioning.
@@ -184,6 +206,18 @@ def config_fingerprint(snapshot: Dict[str, Any]) -> str:
     return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
+def _fingerprint_from_config(config: Any) -> str:
+    """Fingerprint a live config object with the same fields as state."""
+    return config_fingerprint({'preflight_mode3': {
+        'endpoint': getattr(config, 'endpoint', ''),
+        'model': getattr(config, 'model', ''),
+        'context_length': getattr(config, 'context_length', 1024),
+        'max_output_tokens': getattr(config, 'max_output_tokens', 32),
+        'device': getattr(config, 'device', 'cpu'),
+        'keep_alive': getattr(config, 'keep_alive', -1),
+    }})
+
+
 # ---------------------------------------------------------------------------
 # Public API: Mode change notification
 # ---------------------------------------------------------------------------
@@ -195,23 +229,27 @@ def notify_mode_change(mode: int,
     """
     Called from preflight_context when the effective mode changes.
     Handles Mode 3 -> 0/1/2 transition by requesting shutdown.
+
+    The worker, not the hook, performs the unload; ``ae_loaded`` therefore
+    stays true until the unload POST succeeds. If the recorded worker is no
+    longer alive, the hook offers a bounded fallback unload so a mode switch
+    cannot leave a pinned runner behind.
     """
     if mode == 3:
         # Mode 3 activated: ensure state reflects current config
+        patch: Dict[str, Any] = {
+            "mode": 3,
+            "shutdown_requested": False,
+            "last_used": time.time(),
+        }
         if snapshot:
-            fp = config_fingerprint(snapshot)
-            write_state({
-                "mode": 3,
-                "config_fingerprint": fp,
-                "last_used": time.time(),
-                "shutdown_requested": False,
-            }, state_dir)
-        else:
-            write_state({
-                "mode": 3,
-                "shutdown_requested": False,
-                "last_used": time.time(),
-            }, state_dir)
+            mode3 = snapshot.get('preflight_mode3', {}) or {}
+            patch["config_fingerprint"] = config_fingerprint(snapshot)
+            for key in ("endpoint", "model"):
+                value = mode3.get(key)
+                if isinstance(value, str) and value:
+                    patch[key] = value
+        write_state(patch, state_dir)
     else:
         # Mode 0/1/2: if we were in Mode 3, request shutdown
         state = read_state(state_dir)
@@ -219,8 +257,12 @@ def notify_mode_change(mode: int,
             write_state({
                 "mode": mode,
                 "shutdown_requested": True,
-                "ae_loaded": False,
             }, state_dir)
+            worker_pid = state.get('worker_pid')
+            if state.get('ae_loaded') and not (
+                    worker_pid and _is_pid_alive(worker_pid)):
+                # Best effort: no worker will observe the request.
+                unload_model(None, state_dir)
 
 
 def touch_used(config: Any, state_dir: Optional[Path] = None) -> None:
@@ -244,15 +286,6 @@ def _is_pid_alive(pid: int) -> bool:
         return False
 
 
-def _get_worker_pid(state_dir: Optional[Path] = None) -> Optional[int]:
-    """Get the worker PID from state if it's still alive."""
-    state = read_state(state_dir)
-    pid = state.get('worker_pid')
-    if pid and _is_pid_alive(pid):
-        return pid
-    return None
-
-
 def ensure_worker(config: Any, state_dir: Optional[Path] = None) -> bool:
     """
     Ensure the background worker is running for this config.
@@ -263,18 +296,18 @@ def ensure_worker(config: Any, state_dir: Optional[Path] = None) -> bool:
     fd = _acquire_lock(lock_file, blocking=True)
     try:
         state = _read_state_file(state_dir)
-        
+        new_fp = _fingerprint_from_config(config)
+
         # Check if worker is already running via PID (atomic within lock)
         existing_pid = state.get('worker_pid')
         if existing_pid and _is_pid_alive(existing_pid):
+            current_fp = state.get('config_fingerprint')
+            if current_fp and current_fp != new_fp:
+                # The live worker still runs the old configuration. Ask it to
+                # exit; the next prompt spawns one with the new fingerprint.
+                state['shutdown_requested'] = True
+                _write_state_file(state, state_dir)
             return False
-        
-        # Check if config fingerprint matches - if not, existing worker is stale
-        current_fp = state.get('config_fingerprint')
-        new_fp = config_fingerprint({'preflight_mode3': {'endpoint': config.endpoint, 'model': config.model}})
-        if current_fp and current_fp != new_fp:
-            # Config changed, need to start new worker (will be handled by worker loop)
-            pass
         
         # Spawn detached worker process
         script_path = Path(__file__).resolve()
@@ -287,6 +320,10 @@ def ensure_worker(config: Any, state_dir: Optional[Path] = None) -> bool:
         env['MODE3_WORKER_IDLE_THRESHOLD'] = str(getattr(config, 'idle_threshold', DEFAULT_IDLE_THRESHOLD_MIN))
         env['MODE3_WORKER_MAX_DEADLINE_MS'] = str(getattr(config, 'max_deadline_ms', 30000))
         env['MODE3_WORKER_AUTO_INSTALL'] = str(getattr(config, 'auto_install', False)).lower()
+        env['MODE3_WORKER_CONTEXT_LENGTH'] = str(getattr(config, 'context_length', 1024))
+        env['MODE3_WORKER_MAX_OUTPUT_TOKENS'] = str(getattr(config, 'max_output_tokens', 32))
+        env['MODE3_WORKER_DEVICE'] = str(getattr(config, 'device', 'cpu'))
+        env['MODE3_WORKER_KEEP_ALIVE'] = str(getattr(config, 'keep_alive', -1))
 
         # Start detached process
         proc = subprocess.Popen(
@@ -303,9 +340,11 @@ def ensure_worker(config: Any, state_dir: Optional[Path] = None) -> bool:
             # Process died immediately
             return False
 
-        # Store worker PID and config fingerprint in state (atomic write within lock)
+        # Store worker PID, config identity and fingerprint in state.
         state['worker_pid'] = proc.pid
         state['config_fingerprint'] = new_fp
+        state['endpoint'] = getattr(config, 'endpoint', '')
+        state['model'] = getattr(config, 'model', '')
         _write_state_file(state, state_dir)
         return True
     finally:
@@ -357,30 +396,12 @@ def unload_model(config: Optional[Any] = None, state_dir: Optional[Path] = None)
 
 
 def _is_loopback_endpoint(endpoint: str) -> bool:
-    """Validate endpoint is a local loopback address."""
+    """Validate endpoint is a local loopback address (shared validator)."""
     try:
-        from urllib.parse import urlsplit
-        parts = urlsplit(endpoint)
-    except ValueError:
+        from mode3_auto_provision import _valid_ollama_endpoint
+        return bool(_valid_ollama_endpoint(endpoint))
+    except Exception:
         return False
-    if parts.scheme not in ("http", "https"):
-        return False
-    if not bool(parts.netloc):
-        return False
-    if parts.username is not None or parts.password is not None:
-        return False
-    if parts.fragment:
-        return False
-    host = parts.hostname or ""
-    if host not in ("127.0.0.1", "localhost", "::1"):
-        try:
-            import ipaddress
-            ip = ipaddress.ip_address(host)
-            if not ip.is_loopback:
-                return False
-        except ValueError:
-            return False
-    return True
 
 
 # ---------------------------------------------------------------------------
@@ -393,6 +414,24 @@ def _compute_poll_interval(idle_threshold_min: int) -> int:
     return max(MIN_POLL_INTERVAL, min(MAX_POLL_INTERVAL, interval))
 
 
+def _stop_background_monitors() -> None:
+    """Stop provisioner monitor threads before the worker exits."""
+    try:
+        from mode3_auto_provision import stop_all_monitors
+        stop_all_monitors()
+    except Exception:
+        pass
+
+
+def _hibernate(config: Any, state_dir: Optional[Path] = None) -> None:
+    """Unload the runner and stop Mode 3 background work."""
+    if config is not None:
+        unload_model(config, state_dir)
+    else:
+        unload_model(None, state_dir)
+    _stop_background_monitors()
+
+
 def _worker_iteration(config: Any, state: Dict[str, Any], state_dir: Optional[Path] = None) -> bool:
     """
     Run one iteration of the worker loop.
@@ -400,11 +439,9 @@ def _worker_iteration(config: Any, state: Dict[str, Any], state_dir: Optional[Pa
     """
     # Check for shutdown request
     if state.get('shutdown_requested'):
-        # Perform unload if needed
-        if state.get('ae_loaded'):
-            unload_model(config, state_dir)
+        _hibernate(config, state_dir)
         # Clear state and exit
-        write_state({}, state_dir)
+        clear_state(state_dir)
         return False
 
     # Check idle timeout
@@ -414,9 +451,8 @@ def _worker_iteration(config: Any, state: Dict[str, Any], state_dir: Optional[Pa
         idle_seconds = time.time() - last_used
         if idle_seconds > idle_threshold * 60:
             # Idle timeout exceeded - hibernate
-            if state.get('ae_loaded'):
-                unload_model(config, state_dir)
-            write_state({}, state_dir)
+            _hibernate(config, state_dir)
+            clear_state(state_dir)
             return False
 
     # Check if provisioning is needed
@@ -427,13 +463,49 @@ def _worker_iteration(config: Any, state: Dict[str, Any], state_dir: Optional[Pa
     return True
 
 
+def _worker_budget_seconds(config: Any) -> float:
+    """Provisioning budget for the detached worker.
+
+    ``max_deadline_ms`` is the full ceiling (30 s by policy). A missing or
+    zero value falls back to the mode default; the bound covers the
+    worker's synchronous readiness attempt while install/pull continues in
+    its own daemon thread.
+    """
+    raw = getattr(config, 'max_deadline_ms', 0)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return DEFAULT_WORKER_BUDGET_SECONDS
+    return (raw / 1000.0) if raw > 0 else DEFAULT_WORKER_BUDGET_SECONDS
+
+
+def _run_with_budget(fn: Any, budget_seconds: float) -> Any:
+    """Run ``fn`` in a daemon thread and give up after the budget."""
+    outcome: Dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            outcome['value'] = fn()
+        except Exception as exc:  # noqa: BLE001 - surfaced as a failed attempt
+            outcome['error'] = exc
+
+    thread = threading.Thread(target=run, daemon=True, name='mode3-provision-check')
+    thread.start()
+    thread.join(max(budget_seconds, 0.0))
+    if thread.is_alive():
+        return None
+    return outcome.get('value')
+
+
 def _ensure_model_ready(config: Any, state_dir: Optional[Path] = None) -> bool:
     """Try to ensure model is ready via mode3_auto_provision."""
     try:
         from mode3_auto_provision import ensure_model_ready_for_preflight
         auto_install = getattr(config, 'auto_install', False)
-        result = ensure_model_ready_for_preflight(config, auto_install=auto_install)
-        if result.success:
+        result = _run_with_budget(
+            lambda: ensure_model_ready_for_preflight(
+                config, auto_install=auto_install),
+            _worker_budget_seconds(config),
+        )
+        if result is not None and result.success:
             write_state({"ae_loaded": True, "last_used": time.time()}, state_dir)
             return True
     except Exception:
@@ -448,50 +520,52 @@ def worker_loop(once: bool = False, state_dir: Optional[Path] = None) -> None:
     Args:
         once: If True, run one iteration and exit (for testing).
     """
-    # Acquire worker lock (exclusive)
+    # Acquire worker lock (exclusive). A second daemon exits immediately.
     lock_file = _get_worker_lock_file(state_dir)
-    fd = _acquire_lock(lock_file, blocking=True)
+    fd = _acquire_lock(lock_file, blocking=False)
     if fd is None:
         return  # Another worker is running
 
     try:
         # Read config from environment
-        endpoint = os.environ.get('MODE3_WORKER_ENDPOINT', 'http://127.0.0.1:11434')
-        model = os.environ.get('MODE3_WORKER_MODEL', 'functiongemma:270m')
-        idle_threshold = int(os.environ.get('MODE3_WORKER_IDLE_THRESHOLD', str(DEFAULT_IDLE_THRESHOLD_MIN)))
-        max_deadline_ms = int(os.environ.get('MODE3_WORKER_MAX_DEADLINE_MS', '30000'))
-        auto_install = os.environ.get('MODE3_WORKER_AUTO_INSTALL', 'false').lower() == 'true'
+        config = _WorkerConfig(
+            endpoint=os.environ.get('MODE3_WORKER_ENDPOINT', 'http://127.0.0.1:11434'),
+            model=os.environ.get('MODE3_WORKER_MODEL', 'functiongemma:270m'),
+            idle_threshold=int(os.environ.get(
+                'MODE3_WORKER_IDLE_THRESHOLD', str(DEFAULT_IDLE_THRESHOLD_MIN))),
+            max_deadline_ms=int(os.environ.get(
+                'MODE3_WORKER_MAX_DEADLINE_MS', '30000')),
+            auto_install=os.environ.get(
+                'MODE3_WORKER_AUTO_INSTALL', 'false').lower() == 'true',
+            context_length=int(os.environ.get('MODE3_WORKER_CONTEXT_LENGTH', '1024')),
+            max_output_tokens=int(os.environ.get('MODE3_WORKER_MAX_OUTPUT_TOKENS', '32')),
+            device=os.environ.get('MODE3_WORKER_DEVICE', 'cpu'),
+            keep_alive=os.environ.get('MODE3_WORKER_KEEP_ALIVE', '-1'),
+        )
 
-        class WorkerConfig:
-            endpoint = endpoint
-            model = model
-            idle_threshold = idle_threshold
-            max_deadline_ms = max_deadline_ms
-            auto_install = auto_install
-
-        config = WorkerConfig()
-
-        poll_interval = _compute_poll_interval(idle_threshold)
+        poll_interval = _compute_poll_interval(config.idle_threshold)
 
         while True:
             state = read_state(state_dir)
 
-            # If no state, wait and retry
+            # If no state, wait and retry (--once must still terminate)
             if not state:
+                if once:
+                    break
                 time.sleep(poll_interval)
                 continue
 
             # Always check for shutdown request first, regardless of mode
             if state.get('shutdown_requested'):
-                # Perform unload if needed
-                if state.get('ae_loaded'):
-                    unload_model(config, state_dir)
+                _hibernate(config, state_dir)
                 # Clear state and exit
-                write_state({}, state_dir)
+                clear_state(state_dir)
                 break
 
             # If mode is not 3, wait and retry (but keep checking shutdown)
             if state.get('mode') != 3:
+                if once:
+                    break
                 time.sleep(poll_interval)
                 continue
 

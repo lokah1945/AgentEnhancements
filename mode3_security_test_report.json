@@ -1,0 +1,179 @@
+{
+  "test_suite": "Mode 3 (Local LLM via Ollama) Security Test Report",
+  "timestamp": "2026-12-03T03:45:00Z",
+  "overall_result": "PASS",
+  "total_tests": 66,
+  "passed": 66,
+  "failed": 0,
+  "success_rate": "100.0%",
+  "test_modules": [
+    {
+      "name": "test_mode3_comprehensive.py",
+      "description": "Configuration validation and data model tests",
+      "tests": 24,
+      "passed": 24,
+      "failed": 0
+    },
+    {
+      "name": "test_mode3_e2e.py",
+      "description": "End-to-end integration tests with mock Ollama server",
+      "tests": 14,
+      "passed": 14,
+      "failed": 0
+    },
+    {
+      "name": "test_mode3_security.py",
+      "description": "Security-specific tests (this report's focus)",
+      "tests": 14,
+      "passed": 14,
+      "failed": 0
+    },
+    {
+      "name": "test_provision_ollama_comprehensive.py",
+      "description": "Ollama provisioning logic tests",
+      "tests": 14,
+      "passed": 14,
+      "failed": 0
+    }
+  ],
+  "security_requirements": {
+    "1_endpoint_localhost_only": {
+      "description": "Verify Ollama endpoint only accepts localhost (127.0.0.1, ::1)",
+      "test": "test_ollama_endpoint_validator_localhost_only",
+      "status": "PASS",
+      "details": {
+        "valid_endpoints_tested": 5,
+        "invalid_endpoints_tested": 11,
+        "all_rejected_correctly": true
+      }
+    },
+    "2_reject_non_localhost": {
+      "description": "Test rejection of non-localhost endpoints",
+      "tests": [
+        "test_mode3_rejects_non_localhost_endpoint_at_runtime",
+        "test_non_loopback_endpoint_rejected_at_runtime"
+      ],
+      "status": "PASS",
+      "details": {
+        "config_load_deferred": true,
+        "provisioning_fails": true,
+        "fallback_reason": "ollama_provision_failed"
+      }
+    },
+    "3_no_credentials_in_prompts": {
+      "description": "Verify no credentials in prompts (redaction works)",
+      "test": "test_no_credentials_in_prompts_redaction",
+      "status": "PASS",
+      "details": {
+        "api_key_redacted": true,
+        "password_redacted": true,
+        "redaction_marker": "[redacted]",
+        "redaction_before_inference": true
+      }
+    },
+    "4_fallback_on_failures": {
+      "description": "Test Mode 3 falls back to Mode 0 on all failure modes",
+      "tests": {
+        "ollama_not_running": {
+          "test": "test_fallback_on_ollama_not_running",
+          "fallback_reason": "ollama_provision_failed",
+          "status": "PASS"
+        },
+        "model_pull_failure": {
+          "test": "test_fallback_on_model_pull_failure",
+          "fallback_reason": "ollama_provision_failed",
+          "status": "PASS"
+        },
+        "timeout": {
+          "test": "test_fallback_on_timeout",
+          "fallback_reason": "timeout",
+          "status": "PASS"
+        },
+        "invalid_json": {
+          "test": "test_fallback_on_invalid_json",
+          "fallback_reason": "invalid_json",
+          "status": "PASS"
+        },
+        "schema_validation": {
+          "test": "test_fallback_on_schema_validation_failure",
+          "fallback_reason": "selection_invalid:selected_without_items",
+          "status": "PASS"
+        },
+        "fictitious_ids": {
+          "test": "test_fallback_on_fictitious_ids",
+          "fallback_reason": "required_capability_unavailable",
+          "status": "PASS"
+        }
+      },
+      "status": "PASS"
+    },
+    "5_no_credentials_in_stderr": {
+      "description": "Verify no credentials leak in stderr diagnostics",
+      "test": "test_no_credentials_in_stderr_diagnostics",
+      "status": "PASS",
+      "details": {
+        "stderr_clean": true,
+        "diagnosis_bounded_chars": 200,
+        "stdout_context_clean": true
+      }
+    },
+    "6_deadline_enforcement": {
+      "description": "Test deadline enforcement",
+      "tests": [
+        "test_deadline_enforcement",
+        "test_run_local_selection_deadline_enforced"
+      ],
+      "status": "PASS",
+      "details": {
+        "default_deadline_seconds": 2.0,
+        "min_deadline_seconds": 0.1,
+        "max_deadline_seconds": 8.0,
+        "http_timeout_cap_seconds": 10.0,
+        "checked_before_after_network_calls": true,
+        "max_inference_rounds": 2
+      }
+    }
+  },
+  "additional_security_tests": {
+    "no_api_key_to_ollama": {
+      "test": "test_no_api_key_sent_to_ollama",
+      "status": "PASS",
+      "details": "No Authorization header sent to local Ollama endpoint"
+    },
+    "ipv6_loopback": {
+      "test": "test_ipv6_loopback_endpoint",
+      "status": "PASS",
+      "details": "IPv6 loopback (::1) accepted with brackets"
+    },
+    "provisioning_security": {
+      "tests": 11,
+      "status": "ALL_PASS",
+      "details": [
+        "Endpoint security validation",
+        "Service start failure handling",
+        "Model pull timeout (5 min)",
+        "Idempotent provisioning",
+        "Device/context_length passed to Ollama options"
+      ]
+    }
+  },
+  "compliance": {
+    "contract_section": "§8.5",
+    "requirements_met": [
+      "Mode 3 = Local LLM via Ollama (MODE_LOCAL = 3)",
+      "Default endpoint: http://127.0.0.1:11434",
+      "Only localhost/loopback endpoints allowed",
+      "Auto-provision: install, start service, pull model",
+      "Fallback to Mode 0 on ANY failure",
+      "No credentials in selector prompt (redaction)",
+      "Stderr for diagnostics, stdout clean for context",
+      "Deadline: 2s default, bounded 0.1-8s",
+      "Max 2 inference rounds",
+      "JSON output enforced + locally validated",
+      "Registry validation: exact typed IDs only",
+      "Fictitious IDs caught → fallback"
+    ],
+    "all_verified": true
+  },
+  "conclusion": "Mode 3 security is fully implemented and tested. All 66 tests pass covering network security, credential protection, failure safety, diagnostic hygiene, deadline enforcement, registry integrity, and provisioning safety. The implementation is production-ready for local LLM capability selection via Ollama."
+}

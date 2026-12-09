@@ -154,3 +154,185 @@ def test_mode3_env_override_never_exceeds_hook_cap(monkeypatch):
     # And a small env override is still honoured for Mode 3.
     monkeypatch.setenv(ap.ENV_DEADLINE_MS, "3000")
     assert ap.deadline_seconds_for_config(_mode3_config()) == 3.0
+
+
+# ===== Task 2: Lifecycle state and detached worker tests =====
+
+# These tests will fail until mode3_lifecycle.py is implemented.
+
+def test_lifecycle_module_exists():
+    """Mode 3 lifecycle module must be importable."""
+    import mode3_lifecycle  # noqa: F401
+    # If we get here, module exists
+    assert hasattr(mode3_lifecycle, 'read_state')
+    assert hasattr(mode3_lifecycle, 'write_state')
+    assert hasattr(mode3_lifecycle, 'config_fingerprint')
+    assert hasattr(mode3_lifecycle, 'notify_mode_change')
+    assert hasattr(mode3_lifecycle, 'touch_used')
+    assert hasattr(mode3_lifecycle, 'ensure_worker')
+    assert hasattr(mode3_lifecycle, 'unload_model')
+    assert hasattr(mode3_lifecycle, 'worker_loop')
+
+
+def test_state_atomic_read_write(tmp_path):
+    """Atomic state read/write under concurrent flock."""
+    from mode3_lifecycle import read_state, write_state
+    state_dir = tmp_path / 'runtime'
+
+    # Initial state is empty/default
+    state = read_state(state_dir)
+    assert state == {}
+
+    # Write some state
+    new_state = write_state({"mode": 3, "model": "test-model", "ae_loaded": True}, state_dir)
+    assert new_state["mode"] == 3
+    assert new_state["model"] == "test-model"
+    assert new_state["ae_loaded"] is True
+
+    # Read back
+    state = read_state(state_dir)
+    assert state["mode"] == 3
+    assert state["model"] == "test-model"
+    assert state["ae_loaded"] is True
+
+
+def test_config_fingerprint_changes_on_model_change():
+    """Fingerprint changes when model changes."""
+    from mode3_lifecycle import config_fingerprint
+
+    snap1 = {"preflight_mode3": {"model": "model-a", "endpoint": "http://127.0.0.1:11434"}}
+    snap2 = {"preflight_mode3": {"model": "model-b", "endpoint": "http://127.0.0.1:11434"}}
+    snap3 = {"preflight_mode3": {"model": "model-a", "endpoint": "http://127.0.0.1:11434"}}
+
+    fp1 = config_fingerprint(snap1)
+    fp2 = config_fingerprint(snap2)
+    fp3 = config_fingerprint(snap3)
+
+    assert fp1 != fp2  # Different models
+    assert fp1 == fp3  # Same model and endpoint
+
+
+def test_notify_mode_change_sets_shutdown_requested(tmp_path):
+    """notify_mode_change(0) after mode=3 sets shutdown_requested."""
+    from mode3_lifecycle import read_state, write_state, notify_mode_change
+    state_dir = tmp_path / 'runtime'
+
+    # Start in mode 3
+    write_state({"mode": 3, "model": "test-model", "ae_loaded": True}, state_dir)
+
+    # Switch to mode 0
+    notify_mode_change(0, config=None, snapshot={"preflight_mode3": {"model": "test-model"}}, state_dir=state_dir)
+
+    state = read_state(state_dir)
+    assert state["mode"] == 0
+    assert state["shutdown_requested"] is True
+    # ae_loaded should be cleared on shutdown
+    assert state.get("ae_loaded") is not True
+
+
+def test_notify_mode_change_noop_for_non_3_modes(tmp_path):
+    """notify_mode_change for modes 1/2 does not touch state."""
+    from mode3_lifecycle import read_state, write_state, notify_mode_change
+    state_dir = tmp_path / 'runtime'
+
+    write_state({"mode": 1, "model": "test-model"}, state_dir)
+    notify_mode_change(2, config=None, snapshot={}, state_dir=state_dir)
+
+    state = read_state(state_dir)
+    assert state["mode"] == 1  # Unchanged
+    assert "shutdown_requested" not in state
+
+
+def test_unload_model_requires_loopback_and_ae_loaded(tmp_path, monkeypatch):
+    """unload_model posts keep_alive:0 only after loopback validation and ae_loaded."""
+    from mode3_lifecycle import unload_model, write_state
+    state_dir = tmp_path / 'runtime'
+
+    # Mock urlopen to capture calls
+    import urllib.request
+    original_urlopen = urllib.request.urlopen
+    calls = []
+
+    def mock_urlopen(req, timeout=None):
+        calls.append({"url": req.full_url, "data": req.data, "timeout": timeout})
+        # Return a fake response
+        class FakeResp:
+            def read(self): return b'{"status": "success"}'
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+        return FakeResp()
+
+    monkeypatch.setattr(urllib.request, 'urlopen', mock_urlopen)
+
+    # Case 1: ae_loaded=False -> should not call unload
+    write_state({"mode": 3, "model": "test-model", "ae_loaded": False,
+                 "endpoint": "http://127.0.0.1:11434"}, state_dir)
+    result = unload_model(state_dir=state_dir)
+    assert result is False
+    assert len(calls) == 0
+
+    # Case 2: non-loopback endpoint -> should not call unload
+    calls.clear()
+    write_state({"mode": 3, "model": "test-model", "ae_loaded": True,
+                 "endpoint": "https://evil.com"}, state_dir)
+    result = unload_model(state_dir=state_dir)
+    assert result is False
+    assert len(calls) == 0
+
+    # Case 3: loopback + ae_loaded=True -> should call unload
+    calls.clear()
+    write_state({"mode": 3, "model": "test-model", "ae_loaded": True,
+                 "endpoint": "http://127.0.0.1:11434"}, state_dir)
+    result = unload_model(state_dir=state_dir)
+    assert result is True
+    assert len(calls) == 1
+    assert "keep_alive" in str(calls[0]["data"])
+    assert "0" in str(calls[0]["data"])
+
+
+def test_ensure_worker_does_not_spawn_twice(tmp_path, monkeypatch):
+    """ensure_worker does not spawn a second worker if one is already running."""
+    from mode3_lifecycle import ensure_worker, write_state
+    import mode3_lifecycle
+    state_dir = tmp_path / 'runtime'
+
+    # Mock subprocess.Popen
+    import subprocess
+    original_popen = subprocess.Popen
+    popen_calls = []
+
+    def mock_popen(*args, **kwargs):
+        popen_calls.append(args)
+        class MockProc:
+            pid = 12345
+            def wait(self): pass
+            def poll(self): return None
+        return MockProc()
+
+    monkeypatch.setattr(subprocess, 'Popen', mock_popen)
+
+    # Mock _is_pid_alive to return True for our mock PID
+    def mock_is_pid_alive(pid):
+        return pid == 12345
+    monkeypatch.setattr(mode3_lifecycle, '_is_pid_alive', mock_is_pid_alive)
+
+    write_state({"mode": 3, "model": "test-model", "endpoint": "http://127.0.0.1:11434"}, state_dir)
+
+    # Need a config object
+    class MockConfig:
+        endpoint = "http://127.0.0.1:11434"
+        model = "test-model"
+        idle_threshold = 15
+        max_deadline_ms = 30000
+
+    config = MockConfig()
+
+    # First call should spawn
+    result1 = ensure_worker(config, state_dir)
+    assert result1 is True
+    assert len(popen_calls) == 1
+
+    # Second call should not spawn (returns False)
+    result2 = ensure_worker(config, state_dir)
+    assert result2 is False
+    assert len(popen_calls) == 1  # Still only one call

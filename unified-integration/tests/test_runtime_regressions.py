@@ -130,10 +130,11 @@ class BridgeFallbackTests(preflight_tests.PreflightTestCase):
         self.fixture = preflight_tests.SelectorFixture([
             preflight_tests.SelectorFixture.selection("selected", items=[
                 {"id": "skill:postgresql-optimization", "reason": "planner"}])])
-        self.write_model({"mode": 1,
+        self.write_model({"mode": 2,
                           "endpoint": self.fixture.endpoint,
                           "sdk": "openai",
-                          "model": "fixture/selector"})
+                          "model": "fixture/selector",
+                          "api_key_ref": "PREFLIGHT_API_KEY"})
         env = dict(self.env)
         env.update({"SSL_CERT_FILE": str(self.fixture.ca),
                     "AE_PREFLIGHT_DEADLINE_MS": "8000"})

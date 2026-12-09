@@ -147,7 +147,7 @@ class PreflightSecurityTests(IsolatedSecurityTest):
     def test_selector_response_details_cannot_leak_credentials_into_stderr(self):
         token = "opaque-diagnostic-fixture-credential"
         self.config["api_keys"]["OPENAI_API_KEY"] = token
-        self.config["preflight"] = {"mode": 1}
+        self.config["preflight"] = {"mode": 2, "endpoint": "https://fixture.invalid/v1", "sdk": "openai", "model": "fixture", "api_key_ref": "OPENAI_API_KEY"}
         self.write_config()
         errors = io.StringIO()
         event = {"ae_native_selection": {"decision": "unresolved", "reason": token + "\nforged-log-line"}}
@@ -159,7 +159,8 @@ class PreflightSecurityTests(IsolatedSecurityTest):
 
     def test_late_abstain_result_falls_back_after_deadline(self):
         self.config["preflight"] = {
-            "mode": 1, "endpoint": "https://fixture.invalid/v1", "sdk": "openai", "model": "fixture"}
+            "mode": 2, "endpoint": "https://fixture.invalid/v1", "sdk": "openai", "model": "fixture",
+            "api_key_ref": "PREFLIGHT_API_KEY"}
         self.config["api_keys"]["PREFLIGHT_API_KEY"] = "fixture-only"
         self.write_config()
         os.environ["AE_PREFLIGHT_DEADLINE_MS"] = "100"

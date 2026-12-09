@@ -4,7 +4,7 @@
   "_help": {
     "api_keys": "Credentials for AgentEnhancements MCP services and the adaptive preflight selector. Each reference is an array of keys, e.g. \"TAVILY_API_KEY\": [\"key-a\", \"key-b\"]. [] or blank strings mean not configured and hide dependent cloud tools, even when a host agent has an environment key. First-party adapters (search-mcp) rotate keys per request; external stdio servers receive the first key. Do not copy agent login/provider credentials here. Never commit this file.",
     "connections": "MCP service endpoints, client IDs and model names only. OPENAI_BASE_URL applies to embeddings/vision MCP, not the agent's model provider, and includes /v1.",
-    "preflight": "Adaptive preflight: mode 0 (off, default), 1 (custom selector model), or 3 (local LLM via Ollama).\nMode 1 needs an HTTPS endpoint, sdk openai|anthropic, a model and a key in api_keys[api_key_ref].\nMode 3 uses a local Ollama instance (default http://127.0.0.1:11434) with model (default functiongemma:270m), device (cpu|gpu|auto), context_length, max_output_tokens. No API key required.\nCustom fields are ignored on mode 0. The former host-native mode was removed (AE-003); mode 2 is invalid and falls back to mode 0.",
+    "preflight": "Adaptive preflight: mode 0 (off, default), 1 (native/host agent model), 2 (custom endpoint), 3 (local Ollama).\nMode 0: disabled, legacy discovery cards only (DEFAULT).\nMode 1: native - uses host agent's own model automatically (no extra config).\nMode 2: custom endpoint - needs HTTPS endpoint, sdk (openai|anthropic), model, api_key_ref.\nMode 3: local Ollama - auto-provisions (installs/starts/pulls model). Default: functiongemma:270m @ http://127.0.0.1:11434.\nOnly 'mode' is required; all other fields use smart defaults per mode.\nCustom fields ignored on mode 0. The former host-native mode was AE-003; mode 2 is custom endpoint.",
     "mcp": "Shared by any MCP-compatible agent. Built-in local tools start automatically; search-mcp appears when any_of its provider keys is set. External entries stay hidden until their required references and an installed command array are configured. Changes are watched by the MCP gateway."
   },
   "api_keys": {
@@ -31,7 +31,8 @@
     "LANGUAGE_TOOL_URL": "",
     "MICROSOFT_CLIENT_ID": "",
     "NEO4J_URI": "",
-    "NEO4J_USER": "",
+    "NEO4J_USERNAME": "",
+    "NEO4J_DATABASE": "",
     "OPENAI_BASE_URL": "https://api.openai.com/v1",
     "OPENAI_EMBEDDING_MODEL": "text-embedding-3-small",
     "OPENAI_VISION_MODEL": "gpt-4o-mini",
@@ -41,35 +42,28 @@
     "AGENT_BROWSER_CHROMIUM_PATH": ""
   },
   "preflight": {
-    "mode": 0,
-    "sdk": "",
-    "endpoint": "",
-    "model": "",
-    "api_key_ref": "PREFLIGHT_API_KEY",
-    "provider": "ollama",
-    "device": "cpu",
-    "context_length": 1024,
-    "max_output_tokens": 256
+    "mode": 0
   },
-  "preflight_mode1_config": {
-    "mode": 1,
+  "preflight_mode2": {
     "sdk": "openai",
     "endpoint": "https://openrouter.ai/api/v1",
     "model": "openai/gpt-4o-mini",
-    "api_key_ref": "PREFLIGHT_API_KEY",
-    "note": "Mode 1 (custom endpoint selector) - requires HTTPS endpoint, sdk (openai|anthropic), model, and api_key_ref. Only active when preflight.mode=1."
+    "api_key_ref": "PREFLIGHT_API_KEY"
   },
-  "preflight_mode3_config": {
-    "mode": 3,
+  "preflight_mode3": {
     "provider": "ollama",
     "endpoint": "http://127.0.0.1:11434",
     "model": "functiongemma:270m",
     "device": "cpu",
     "context_length": 1024,
-    "max_output_tokens": 256
+    "max_output_tokens": 32,
+    "max_deadline_ms": 30000,
+    "keep_alive": -1,
+    "idle_threshold": 15
   },
-  "preflight_mode3_note": "Mode 3 uses local Ollama for capability selection. Default model functiongemma:270m is optimized for function calling. Ollama must be installed and running. No API key required. Only active when preflight.mode=3.",
-  "preflight_mode1_note": "Mode 1 (custom endpoint selector) - implemented as mode=1 in runtime. CONTRACT §8.5 historically labelled this Mode 2. Requires HTTPS endpoint, sdk (openai|anthropic), model, and api_key_ref. Only active when preflight.mode=1.",
+  "preflight_mode3_note": "Mode 3 uses local Ollama for capability selection. Default model functiongemma:270m is optimized for function calling. Auto-provisions Ollama (starts service and pulls model; installs only when auto_install=true). No API key required. Only active when preflight.mode=3.",
+  "preflight_mode2_note": "Mode 2 (custom endpoint selector) - CONTRACT §8.5 labels this Mode 2. Requires HTTPS endpoint, sdk (openai|anthropic), model, and api_key_ref. Only active when preflight.mode=2.",
+  "preflight_mode1_note": "Mode 1 (native/host agent model) - uses the host agent's own model automatically. No extra config needed. Only active when preflight.mode=1.",
   "mcp": {
     "serper-mcp": {
       "enabled": true,

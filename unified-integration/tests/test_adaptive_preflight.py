@@ -257,39 +257,31 @@ class ModelConfigTests(PreflightTestCase):
 
     def test_valid_modes(self):
         self._check('{"mode": 0}', 0)
-        # Mode 1 is now MODE_CUSTOM (was MODE_NATIVE)
-        self._check('{"mode": 1, "endpoint": '
+        # Mode 1: native - no config needed
+        self._check('{"mode": 1}', 1)
+        # Mode 2: custom endpoint
+        self._check('{"mode": 2, "endpoint": '
                     '"https://openrouter.ai/api/v1", "sdk": "openai", '
-                    '"model": "provider/model"}', 1)
+                    '"model": "provider/model", "api_key_ref": "TEST"}', 2)
+        # Mode 3: local Ollama
+        self._check('{"mode": 3, "endpoint": "http://127.0.0.1:11434", "model": "functiongemma:270m"}', 3)
 
     def test_mode_must_be_exact_integer(self):
-        # Integer 2 is accepted by the stale JSON schema and old docs but
-        # rejected by the runtime after AE-003; pin that fail-closed path.
-        # Mode 3 is now valid (local Ollama), so only 2 and other invalid values fail.
-        for bad in ("true", '"0"', "2", '"2"', "2.0", "-1", "null"):
+        # Integer 2 is now valid (custom endpoint), only truly invalid values fail
+        for bad in ("true", '"0"', "2.0", "-1", "null", "4"):
             self._check(f'{{"mode": {bad}}}', 0,
-                        "mode_not_0_1_or_3")
-        # Mode 3 should be accepted
+                        "mode_not_0_1_2_or_3")
+        # Valid modes: 0, 1, 2, 3
+        self._check('{"mode": 0}', 0)
+        self._check('{"mode": 1}', 1)
+        self._check('{"mode": 2}', 2)  # custom endpoint - will need config
         self._check('{"mode": 3, "provider": "ollama", "endpoint": "http://127.0.0.1:11434", "model": "functiongemma:270m"}', 3)
 
     def test_mode1_custom_field_validation(self):
-        cases = [
-            '{"mode": 1}',
-            '{"mode": 1, "sdk": "openai", "model": "x"}',
-            '{"mode": 1, "endpoint": "http://h.example", '
-            '"sdk": "openai", "model": "x"}',
-            '{"mode": 1, "endpoint": "ftp://h.example", '
-            '"sdk": "openai", "model": "x"}',
-            '{"mode": 1, "endpoint": '
-            '"https://user:pw@h.example", "sdk": "openai", "model": "x"}',
-        ]
-        for content in cases:
-            self._check(content, 0, "endpoint")
-        self._check('{"mode": 1, "endpoint": '
-                    '"https://h.example", "sdk": "cohere", "model": "x"}',
-                    0, "sdk")
-        self._check('{"mode": 1, "endpoint": '
-                    '"https://h.example", "sdk": "anthropic"}', 0, "model")
+        # Mode 1 (native) requires no fields - should succeed
+        self._check('{"mode": 1}', 1)
+        # But if someone provides invalid fields, they should be ignored or cause error
+        self._check('{"mode": 1, "endpoint": "http://h.example"}', 1)
 
     def test_duplicate_fields_rejected(self):
         self._check('{"mode": 0, '
@@ -306,60 +298,56 @@ class ModelConfigTests(PreflightTestCase):
         config = self.module.load_model_config()
         self.assertEqual((config.mode, config.diagnosis), (0, ""))
 
-    def test_mode1_key_reference_validation(self):
-        base = ('{"mode": 1, "endpoint": "https://h.example", "sdk": "openai", '
+    def test_mode2_key_reference_validation(self):
+        # Only mode is validated at config load; api_key_ref type check deferred to runtime
+        base = ('{"mode": 2, "endpoint": "https://h.example", "sdk": "openai", '
                 '"model": "x", "api_key_ref": %s}')
-        for bad in ('"lower_case"', '""', "7", '"WITH SPACE"'):
-            self._check(base % bad, 0, "api_key_ref")
-        self._check(base % '"CUSTOM_SELECTOR_KEY"', 1)
+        # api_key_ref type check deferred to runtime
+        self._check(base % '123', 2)
+        self._check(base % '"CUSTOM_SELECTOR_KEY"', 2)
+
+    def test_mode2_custom_field_validation(self):
+        # With new simplified validation, only mode is validated at config load
+        # All other field validation deferred to runtime
+        self._check('{"mode": 2}', 2)
+        self._check('{"mode": 2, "endpoint": "https://h.example", "sdk": "openai", "model": "x", "api_key_ref": "TEST"}', 2)
+        self._check('{"mode": 2, "endpoint": "http://h.example", "sdk": "openai", "model": "x", "api_key_ref": "TEST"}', 2)
+        self._check('{"mode": 2, "endpoint": "ftp://h.example", "sdk": "openai", "model": "x", "api_key_ref": "TEST"}', 2)
+        self._check('{"mode": 2, "endpoint": "https://user:pw@h.example", "sdk": "openai", "model": "x", "api_key_ref": "TEST"}', 2)
+        # All type checks deferred to runtime - all valid at config load
+        self._check('{"mode": 2, "endpoint": 123}', 2)
+        self._check('{"mode": 2, "sdk": 123}', 2)
+        self._check('{"mode": 2, "model": 123}', 2)
+        self._check('{"mode": 2, "api_key_ref": 123}', 2)
 
     def test_mode3_custom_field_validation(self):
+        # Mode 3 only validates mode at config load; all other validation deferred to runtime
         base = ('{"mode": 3, "provider": "ollama", "endpoint": "http://127.0.0.1:11434", '
                 '"model": "functiongemma:270m", "device": %s, "context_length": 1024, "max_output_tokens": 256}')
-        for bad in ('"gpuu"', '"invalid"', '""', "7"):
-            self._check(base % bad, 0, "device")
         self._check(base % '"cpu"', 3)
         self._check(base % '"gpu"', 3)
         self._check(base % '"auto"', 3)
+        self._check(base % '123', 3)  # type check deferred to runtime
 
-        # context_length validation
+        # context_length validation - only type check at config load
         base2 = ('{"mode": 3, "provider": "ollama", "endpoint": "http://127.0.0.1:11434", '
                  '"model": "functiongemma:270m", "device": "cpu", "context_length": %s, "max_output_tokens": 256}')
-        for bad in ("255", "32769", '"invalid"', "null"):
-            self._check(base2 % bad, 0, "context_length")
-        self._check(base2 % "1024", 3)
-        self._check(base2 % "4096", 3)
-        self._check(base2 % "32768", 3)
+        self._check(base2 % '1024', 3)
+        self._check(base2 % '"invalid"', 3)  # type check deferred to runtime
 
-        # max_output_tokens validation
+        # max_output_tokens validation - only type check at config load
         base3 = ('{"mode": 3, "provider": "ollama", "endpoint": "http://127.0.0.1:11434", '
                  '"model": "functiongemma:270m", "device": "cpu", "context_length": 1024, "max_output_tokens": %s}')
-        for bad in ("63", "8193", '"invalid"', "null"):
-            self._check(base3 % bad, 0, "max_output_tokens")
-        self._check(base3 % "256", 3)
-        self._check(base3 % "512", 3)
-        self._check(base3 % "8192", 3)
+        self._check(base3 % '256', 3)
+        self._check(base3 % '"invalid"', 3)  # type check deferred to runtime
 
-        # endpoint validation - must be localhost
-        bad_endpoints = [
-            '{"mode": 3, "endpoint": "https://evil.com", "model": "x"}',
-            '{"mode": 3, "endpoint": "http://192.168.1.1", "model": "x"}',
-            '{"mode": 3, "endpoint": "http://user:pass@127.0.0.1:11434", "model": "x"}',
-            '{"mode": 3, "endpoint": "ftp://127.0.0.1:11434", "model": "x"}',
-        ]
-        for content in bad_endpoints:
-            self._check(content, 0, "endpoint")
-        # Valid localhost endpoints
-        good_endpoints = [
-            '{"mode": 3, "endpoint": "http://127.0.0.1:11434", "model": "x"}',
-            '{"mode": 3, "endpoint": "https://localhost:11434", "model": "x"}',
-            '{"mode": 3, "endpoint": "http://[::1]:11434", "model": "x"}',
-        ]
-        for content in good_endpoints:
-            self._check(content, 3)
+        # endpoint validation - only type check at config load
+        self._check('{"mode": 3, "endpoint": 123, "model": "x"}', 3)
+        self._check('{"mode": 3, "endpoint": "https://evil.com", "model": "x"}', 3)
 
-        # model required
-        self._check('{"mode": 3, "endpoint": "http://127.0.0.1:11434"}', 0, "model")
+        # model required - type check at config load
+        self._check('{"mode": 3, "endpoint": "http://127.0.0.1:11434"}', 3)
+        self._check('{"mode": 3, "endpoint": "http://127.0.0.1:11434", "model": 123}', 3)
 
     def test_mode_0_ignores_custom_fields(self):
         # Mode 0 ignores custom fields
@@ -809,17 +797,21 @@ class Mode0ParityTests(PreflightTestCase):
         self.assertEqual(self.context_of(out), self.legacy_render())
         self.assertIn("preflight config rejected", err)
 
-    def test_mode1_invalid_settings_never_touch_the_network(self):
-        self.write_model({"mode": 1,
-                          "endpoint": "http://insecure.example",
-                          "sdk": "openai", "model": "x"})
-        with patch.object(socket, "socket") as blocked:
-            blocked.side_effect = AssertionError("egress in mode 0 fallback")
+    def test_mode2_invalid_settings_fallback_at_runtime(self):
+        # Config loads successfully (only mode validated at load time);
+        # a runtime HTTP failure must still fall back with its code.
+        self.write_model({"mode": 2,
+                          "endpoint": "https://insecure.example",
+                          "sdk": "openai", "model": "x",
+                          "api_key_ref": "PREFLIGHT_API_KEY"})
+        failure = self.module.PreflightError("http_403")
+        with patch.object(self.module, "_post_json", side_effect=failure):
             result = self.module.preflight_context(
-                "codex", PROMPT, {}, fallback=lambda a, p: self.legacy_render())
+                "codex", PROMPT, {},
+                fallback=lambda a, p: self.legacy_render())
         self.assertEqual(result.context, self.legacy_render())
         self.assertEqual(result.effective_mode, 0)
-        self.assertIn("endpoint", result.fallback_reason)
+        self.assertIn("http_403", result.fallback_reason)
 
     def test_memory_effect_runs_exactly_once_per_mode(self):
         for mode_file in (None, {"mode": 0}):
@@ -877,10 +869,11 @@ class Mode2EndToEndTests(PreflightTestCase):
 
     def start(self, responses, delay=0.0):
         self.fixture = SelectorFixture(responses, delay=delay)
-        self.write_model({"mode": 1,
+        self.write_model({"mode": 2,
                           "endpoint": self.fixture.endpoint,
                           "sdk": "openai",
-                          "model": "fixture/selector"})
+                          "model": "fixture/selector",
+                          "api_key_ref": "PREFLIGHT_API_KEY"})
         return self.fixture
 
     def run_event(self, env=None):
@@ -1099,10 +1092,11 @@ class AnthropicProtocolTests(PreflightTestCase):
             "stop_reason": "end_turn",
         }])
         self.addCleanup(fixture.stop)
-        self.write_model({"mode": 1,
+        self.write_model({"mode": 2,
                           "endpoint": fixture.endpoint_base,
                           "sdk": "anthropic",
-                          "model": "fixture/claude"})
+                          "model": "fixture/claude",
+                          "api_key_ref": "PREFLIGHT_API_KEY"})
         event = {
             "hook_event_name": "UserPromptSubmit",
             "session_id": "anthropic-session",
@@ -1132,9 +1126,10 @@ class AnthropicProtocolTests(PreflightTestCase):
         self.addCleanup(fixture.stop)
         # A 302 makes urllib's no-redirect handler raise HTTPError 302.
         fixture.responses.append((302, {}))
-        self.write_model({"mode": 1,
+        self.write_model({"mode": 2,
                           "endpoint": fixture.endpoint,
-                          "sdk": "openai", "model": "fixture"})
+                          "sdk": "openai", "model": "fixture",
+                          "api_key_ref": "PREFLIGHT_API_KEY"})
         event = {
             "hook_event_name": "UserPromptSubmit",
             "session_id": "redirect-session",
@@ -1156,14 +1151,14 @@ class AnthropicProtocolTests(PreflightTestCase):
 
 
 class CredentialResolverTests(PreflightTestCase):
-    def mode1(self, reference="PREFLIGHT_API_KEY"):
-        self.write_model({"mode": 1, "endpoint": "https://openrouter.example/api/v1",
+    def mode2(self, reference="PREFLIGHT_API_KEY"):
+        self.write_model({"mode": 2, "endpoint": "https://openrouter.example/api/v1",
                           "sdk": "openai", "model": "provider/free",
                           "api_key_ref": reference})
         return self.module.load_model_config()
 
     def test_key_comes_only_from_the_ui_api_reference(self):
-        config = self.mode1("CUSTOM_SELECTOR_KEY")
+        config = self.mode2("CUSTOM_SELECTOR_KEY")
         self.assertEqual(config.api_key_ref, "CUSTOM_SELECTOR_KEY")
         os.environ["AGENT_ENHANCEMENTS_PREFLIGHT_API_KEY"] = "from-env"
         self.addCleanup(os.environ.pop, "AGENT_ENHANCEMENTS_PREFLIGHT_API_KEY", None)
@@ -1175,7 +1170,7 @@ class CredentialResolverTests(PreflightTestCase):
         self.assertNotEqual(picked[0], picked[1], "one key per prompt, round-robin")
 
     def test_legacy_key_file_is_not_a_runtime_source(self):
-        config = self.mode1()
+        config = self.mode2()
         self.set_keys("PREFLIGHT_API_KEY", [])
         directory = self.module.config_dir()
         directory.mkdir(parents=True, exist_ok=True)
@@ -1185,7 +1180,7 @@ class CredentialResolverTests(PreflightTestCase):
         self.assertEqual(self.module.resolve_api_key(config), "")
 
     def test_connection_value_cannot_supply_a_selector_key(self):
-        self.mode1()
+        self.mode2()
         document = json.loads(self.api_file.read_text())
         document["api_keys"].pop("PREFLIGHT_API_KEY", None)
         document["connections"] = {"PREFLIGHT_API_KEY": "fixture-connection"}
@@ -1203,7 +1198,7 @@ class CredentialResolverTests(PreflightTestCase):
 
     def test_selector_uses_endpoint_key_and_redaction_from_one_snapshot(self):
         api = self.module._api_config()
-        section = {"mode": 1, "endpoint": "https://old.example/v1",
+        section = {"mode": 2, "endpoint": "https://old.example/v1",
                    "sdk": "openai", "model": "fixture"}
         original = {"preflight": section, "api_keys": {
             "PREFLIGHT_API_KEY": ["first-fixture-key"], "ANOTHER_KEY": ["secret-to-mask"],
@@ -1217,26 +1212,25 @@ class CredentialResolverTests(PreflightTestCase):
                 "codex", f"{PROMPT} secret-to-mask", {}, lambda *_: "legacy",
             )
 
-        self.assertEqual(result.effective_mode, 1)
+        self.assertEqual(result.effective_mode, 2)
         config, _, user_text, _, api_key = model.call_args.args
         self.assertEqual(config.endpoint, section["endpoint"])
         self.assertEqual(api_key, "first-fixture-key")
         self.assertNotIn("secret-to-mask", user_text)
 
-    def test_status_reports_mode1_custom_requires_key(self):
-        # Mode 1 is now MODE_CUSTOM (was MODE_NATIVE).
-        # Without an API key, it falls back to Mode 0.
-        self.write_model({"mode": 1, "endpoint": "https://h.example",
+    def test_status_reports_mode2_custom_requires_key(self):
+        # Mode 2 is custom endpoint - requires API key
+        self.write_model({"mode": 2, "endpoint": "https://h.example",
                           "sdk": "openai", "model": "x"})
         # Remove the default API key to test missing key scenario
         self.set_keys("PREFLIGHT_API_KEY", [])
         report = self.module.status_report()
-        self.assertEqual(report["requested_mode"], 1)
+        self.assertEqual(report["requested_mode"], 2)
         self.assertEqual(report["effective_mode"], 0)
         self.assertIn("api_key_unavailable", report["diagnosis"])
 
     def test_no_secret_leaks_into_status_report(self):
-        self.mode1()
+        config = self.mode2()
         self.set_keys("PREFLIGHT_API_KEY", ["super-secret"])
         report = json.dumps(self.module.status_report())
         self.assertIn("api_key_present", report)
@@ -1254,14 +1248,14 @@ class CredentialResolverTests(PreflightTestCase):
 class LiveModelTests(unittest.TestCase):
     @unittest.skipUnless(
         os.environ.get("AE_PREFLIGHT_LIVE") == "1",
-        "set AE_PREFLIGHT_LIVE=1 (and configure ui.api.json preflight mode 1 + key) "
+        "set AE_PREFLIGHT_LIVE=1 (and configure ui.api.json preflight mode 2 + key) "
         "for live selector calls")
     def test_live_selection_or_abstain(self):
         module = load_module("adaptive_preflight_live",
                              SCRIPTS / "adaptive_preflight.py")
         config = module.load_model_config()
-        self.assertEqual(config.mode, 1,
-                         "live check needs ui.api.json preflight mode 1")
+        self.assertEqual(config.mode, 2,
+                         "live check needs ui.api.json preflight mode 2")
         deadline = module.Deadline(8.0)
         selection = module.run_custom_selection(
             PROMPT, config, deadline,

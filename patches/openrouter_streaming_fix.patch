@@ -1,0 +1,122 @@
+--- a/internal/providers/openrouter/openrouter.go
++++ b/internal/providers/openrouter/openrouter.go
+@@ -13,6 +13,7 @@ import (
+ 	"github.com/smahud/wrappers-go/internal/config"
+ 	"github.com/smahud/wrappers-go/internal/keypool"
+ 	"github.com/smahud/wrappers-go/internal/providers"
++	"github.com/smahud/wrappers-go/internal/streaming"
+ 	"github.com/smahud/wrappers-go/internal/telemetry"
+ 	"go.uber.org/zap"
+ )
+@@ -580,6 +581,10 @@ func (p *OpenRouterProvider) doManagementRequest(ctx context.Context, method, pa
+ }
+
+ // ============================================================
++// Streaming with NativeStreamProcessor
++// ============================================================
++
++// nativeStreamWriter wraps http.ResponseWriter to implement io.Writer for NativeStreamProcessor
++type nativeStreamWriter struct {
++	http.ResponseWriter
++	flusher http.Flusher
++	logger  *zap.Logger
++}
++
++func (nsw *nativeStreamWriter) Write(data []byte) (int, error) {
++	n, err := nsw.ResponseWriter.Write(data)
++	if err != nil {
++		nsw.logger.Error("Downstream write error", zap.Error(err))
++		return n, err
++	}
++	nsw.flusher.Flush()
++	return n, nil
++}
++
++// doStreamRequest executes a streaming HTTP request with NativeStreamProcessor
++func (p *OpenRouterProvider) doStreamRequest(ctx context.Context, key *keypool.Key, method, path string, reqBody interface{}, w http.ResponseWriter) error {
++	fullURL := p.baseURL + path
++
++	var body io.Reader
++	if reqBody != nil {
++		jsonData, err := json.Marshal(reqBody)
++		if err != nil {
++			return fmt.Errorf("failed to marshal request: %w", err)
++		}
++		body = bytes.NewReader(jsonData)
++	}
++
++	httpReq, err := http.NewRequestWithContext(ctx, method, fullURL, body)
++	if err != nil {
++		return fmt.Errorf("failed to create request: %w", err)
++	}
++
++	// Set headers for streaming
++	p.setRequestHeaders(httpReq, key.APIKey, true)
++
++	// Check if ResponseWriter supports flushing BEFORE setting headers
++	flusher, ok := w.(http.Flusher)
++	if !ok {
++		return fmt.Errorf("streaming not supported")
++	}
++
++	resp, err := p.client.Do(httpReq)
++	if err != nil {
++		return fmt.Errorf("request failed: %w", err)
++	}
++	defer resp.Body.Close()
++
++	if resp.StatusCode >= 400 {
++		respData, _ := io.ReadAll(resp.Body)
++		return &ProviderError{
++			Code:    "upstream_error",
++			Message: string(respData),
++			Status:  resp.StatusCode,
++		}
++	}
++
++	// Set SSE headers on response (only after successful upstream response)
++	w.Header().Set("Content-Type", "text/event-stream")
++	w.Header().Set("Cache-Control", "no-cache")
++	w.Header().Set("Connection", "keep-alive")
++	w.Header().Set("X-Accel-Buffering", "no")
++
++	// Create native stream processor with proper config
++	streamWriter := &nativeStreamWriter{
++		ResponseWriter: w,
++		flusher:        flusher,
++		logger:         p.logger.Named("native_stream"),
++	}
++
++	parserConfig := &streaming.ParserConfig{
++		MaxFrameSize:      1024 * 1024,
++		MaxBufferSize:     10 * 1024 * 1024,
++		IdleTimeout:       30 * time.Second,
++		HeartbeatInterval: 15 * time.Second,
++		Logger:            p.logger.Named("native_stream"),
++		EnableHeartbeats:  true,
++		NativeMode:        true,
++	}
++
++	nsp := streaming.NewNativeStreamProcessor(resp.Body, streamWriter, parserConfig)
++	if err := nsp.Start(); err != nil {
++		return fmt.Errorf("failed to start native stream processor: %w", err)
++	}
++
++	doneCh := make(chan error, 1)
++	go func() {
++		nsp.Wait()
++		doneCh <- nil
++	}()
++
++	select {
++	case <-ctx.Done():
++		nsp.Stop()
++		return ctx.Err()
++	case err := <-doneCh:
++		return err
++	}
++}
++
++// ============================================================
+ // Model State Tracking
+ // ============================================================

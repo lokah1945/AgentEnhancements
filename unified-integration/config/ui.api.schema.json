@@ -93,47 +93,119 @@
           "enum": [
             0,
             1,
+            2,
             3
-          ]
-        },
+          ],
+          "description": "0=disabled (default), 1=native/host agent model, 2=custom endpoint, 3=local Ollama"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["mode"]
+    },
+    "preflight_mode2": {
+      "type": "object",
+      "properties": {
         "sdk": {
           "type": "string",
-          "description": "openai or anthropic (Mode 1; formerly Mode 2)"
+          "enum": ["openai", "anthropic"],
+          "description": "SDK to use for custom endpoint (openai or anthropic)"
         },
         "endpoint": {
           "type": "string",
-          "description": "HTTPS origin/path without credentials (Mode 1); HTTP/HTTPS localhost for Mode 3 (Ollama)"
+          "format": "uri",
+          "description": "HTTPS origin for custom endpoint (e.g., https://openrouter.ai/api/v1)"
         },
         "model": {
-          "type": "string"
+          "type": "string",
+          "description": "Model name (provider/model-id, e.g., anthropic/claude-3.5-sonnet)"
         },
         "api_key_ref": {
           "type": "string",
-          "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+          "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+          "description": "API key reference from api_keys section"
         },
+        "deadline_ms": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 8000,
+          "default": 2000,
+          "description": "Deadline in milliseconds for Mode 2 (default: 2000)"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["sdk", "endpoint", "model", "api_key_ref"]
+    },
+    "preflight_mode3": {
+      "type": "object",
+      "properties": {
         "provider": {
           "type": "string",
+          "const": "ollama",
           "description": "Provider for Mode 3 (ollama)"
+        },
+        "endpoint": {
+          "type": "string",
+          "format": "uri",
+          "description": "HTTP/HTTPS localhost endpoint for Ollama (auto: http://127.0.0.1:11434)"
+        },
+        "model": {
+          "type": "string",
+          "description": "Ollama model name (auto: functiongemma:270m)"
         },
         "device": {
           "type": "string",
           "enum": ["cpu", "gpu", "auto"],
+          "default": "cpu",
           "description": "Compute device for Mode 3"
         },
         "context_length": {
           "type": "integer",
           "minimum": 256,
           "maximum": 32768,
+          "default": 1024,
           "description": "Context length for Mode 3"
         },
         "max_output_tokens": {
           "type": "integer",
-          "minimum": 64,
+          "minimum": 32,
           "maximum": 8192,
+          "default": 32,
           "description": "Max output tokens for Mode 3"
+        },
+        "deadline_ms": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 8000,
+          "default": 7200,
+          "description": "Deprecated Mode 3 alias for max_deadline_ms; kept for backward compatibility (default: 7200)"
+        },
+        "max_deadline_ms": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 600000,
+          "default": 30000,
+          "description": "Ceiling in milliseconds for the whole Mode 3 operation; the hook uses at most 7.2 s and the provisioning worker gets the full budget (default: 30000)"
+        },
+        "idle_threshold": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1440,
+          "default": 15,
+          "description": "Minutes of Mode 3 inactivity before the local model is hibernated (default: 15)"
+        },
+        "keep_alive": {
+          "type": "integer",
+          "default": -1,
+          "description": "Ollama keep_alive (-1 pins the runner, avoiding reload latency)"
+        },
+        "auto_install": {
+          "type": "boolean",
+          "default": false,
+          "description": "Auto-install Ollama if not present (requires user consent)"
         }
       },
-      "additionalProperties": true
+      "additionalProperties": false,
+      "required": ["provider"]
     }
   },
   "additionalProperties": true

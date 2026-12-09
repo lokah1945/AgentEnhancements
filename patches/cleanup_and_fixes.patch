@@ -1,0 +1,16 @@
+#!/bin/bash
+# Cleanup script to remove duplicate fixed files and fix minor issues
+# Run this script in the wrappers-go directory
+
+set -e
+
+echo "=== Removing duplicate fixed files ==="
+rm -f internal/providers/nvidia/nvidia_fixed.go
+rm -f internal/providers/nvidia/nvidia_fixed_complete.go
+rm -f internal/providers/openrouter/openrouter_fixed.go
+
+echo "=== Fixing unused import in nous.go ==="
+# Remove "errors" from imports if not used
+sed -i '/"errors"/d' internal/providers/nous/nous.go
+
+echo "=== Done ==="

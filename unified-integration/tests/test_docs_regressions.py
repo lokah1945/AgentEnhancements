@@ -66,24 +66,35 @@ class IntegrationTreeTests(unittest.TestCase):
 
 
 class PreflightModeTests(unittest.TestCase):
-    """Schema and user docs must match the implemented 0/1/3 mode contract."""
+    """Schema and user docs must match the implemented 0/1/2/3 mode contract."""
 
     def test_schema_enum_matches_implemented_modes(self):
         schema = json.loads((UI / "config/ui.api.schema.json").read_text())
         mode = schema["properties"]["preflight"]["properties"]["mode"]
-        self.assertEqual(mode["enum"], [0, 1, 3])
+        # Modes: 0=disabled, 1=native/host agent, 2=custom endpoint, 3=local Ollama
+        self.assertEqual(mode["enum"], [0, 1, 2, 3])
 
-    def test_example_config_has_no_mode_2(self):
+    def test_example_config_uses_canonical_mode_sections(self):
         text = (UI / "config/ui.api.example.json").read_text(encoding="utf-8")
-        self.assertNotIn('"mode": 2', text)
+        data = json.loads(text)
+        # New format: mode only in main preflight section
+        self.assertEqual(data["preflight"]["mode"], 0)
+        self.assertIn("preflight_mode2", data)
+        self.assertIn("preflight_mode3", data)
+        # Mode-specific sections should not have 'mode' field
+        self.assertNotIn("mode", data["preflight_mode2"])
+        self.assertNotIn("mode", data["preflight_mode3"])
+        # Old deprecated keys should not exist
+        self.assertNotIn("preflight_mode2_example", data)
+        self.assertNotIn("preflight_mode3_example", data)
         self.assertNotIn("host-native selection", text)
 
-    def test_user_docs_do_not_advertise_mode_2(self):
-        self.assertNotIn("mode 2 (custom", read("README.md").lower())
-        self.assertNotIn("optional preflight Mode 2", read("docs/API.md"))
+    def test_user_docs_advertise_mode_2_as_custom(self):
+        self.assertIn("mode 2 (custom", read("README.md").lower())
+        self.assertIn("optional preflight Mode 2", read("docs/API.md"))
         adaptive = read("docs/ADAPTIVE_PREFLIGHT.md")
-        self.assertIn("three implemented modes", adaptive)
-        self.assertNotIn('"mode": 2', adaptive)
+        self.assertIn("four implemented modes", adaptive)
+        self.assertIn('"mode": 2', adaptive)
 
 
 class ClaimTests(unittest.TestCase):
@@ -129,7 +140,9 @@ class ClaimTests(unittest.TestCase):
         text = " ".join(read("docs/CONFIGURATION.md").split())
         self.assertNotIn("Claude Code and Codex only", text)
         self.assertNotIn("mode1_native_selection_unavailable", text)
-        self.assertIn("mode_not_0_1_or_3", text)
+        # Mode 2 is a valid custom-endpoint mode; the old rejection text is gone.
+        self.assertNotIn("mode_not_0_1_or_3", text)
+        self.assertIn("modes 0, 1, 2, 3 are all valid", text)
         self.assertIn("former host-native selection mode was removed", text)
         self.assertNotIn("**Variable:** `XDG_DATA_HOME`", text)
         self.assertNotIn("model-file overrides remain", text)

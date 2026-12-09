@@ -1,0 +1,59 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "env AGENT_ENHANCEMENTS_STATE_DIR=/root/project/AgentEnhancements/.agentenhancements AGENT_MEMORY_ROOT=/root/project/AgentEnhancements/.agentenhancements/memory AGENT_ENHANCEMENTS_API_FILE=/root/project/AgentEnhancements/ui.api.json TASK_OBSERVER_WORKSPACE=/root/project/AgentEnhancements/.agentenhancements/memory/task-observer HEADROOM_BIN=/root/project/AgentEnhancements/headroom/target/release/headroom XDG_CACHE_HOME=/root/project/AgentEnhancements/.agentenhancements/cache UV_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/uv PIP_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/pip TIKTOKEN_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/tiktoken HF_HOME=/root/project/AgentEnhancements/.agentenhancements/cache/huggingface TORCH_HOME=/root/project/AgentEnhancements/.agentenhancements/cache/torch npm_config_cache=/root/project/AgentEnhancements/.agentenhancements/cache/npm CARGO_HOME=/root/project/AgentEnhancements/.agentenhancements/cache/cargo CARGO_TARGET_DIR=/root/project/AgentEnhancements/headroom/target PUPPETEER_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/root/project/AgentEnhancements/.agentenhancements/cache/playwright PYTHONPYCACHEPREFIX= TMPDIR=/root/project/AgentEnhancements/.agentenhancements/cache/tmp TMP=/root/project/AgentEnhancements/.agentenhancements/cache/tmp TEMP=/root/project/AgentEnhancements/.agentenhancements/cache/tmp /root/project/AgentEnhancements/.agentenhancements/runtime/venv/bin/python3 /root/project/AgentEnhancements/unified-integration/scripts/runtime.py codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "env AGENT_ENHANCEMENTS_STATE_DIR=/root/project/AgentEnhancements/.agentenhancements AGENT_MEMORY_ROOT=/root/project/AgentEnhancements/.agentenhancements/memory AGENT_ENHANCEMENTS_API_FILE=/root/project/AgentEnhancements/ui.api.json TASK_OBSERVER_WORKSPACE=/root/project/AgentEnhancements/.agentenhancements/memory/task-observer HEADROOM_BIN=/root/project/AgentEnhancements/headroom/target/release/headroom XDG_CACHE_HOME=/root/project/AgentEnhancements/.agentenhancements/cache UV_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/uv PIP_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/pip TIKTOKEN_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/tiktoken HF_HOME=/root/project/AgentEnhancements/.agentenhancements/cache/huggingface TORCH_HOME=/root/project/AgentEnhancements/.agentenhancements/cache/torch npm_config_cache=/root/project/AgentEnhancements/.agentenhancements/cache/npm CARGO_HOME=/root/project/AgentEnhancements/.agentenhancements/cache/cargo CARGO_TARGET_DIR=/root/project/AgentEnhancements/headroom/target PUPPETEER_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/root/project/AgentEnhancements/.agentenhancements/cache/playwright PYTHONPYCACHEPREFIX= TMPDIR=/root/project/AgentEnhancements/.agentenhancements/cache/tmp TMP=/root/project/AgentEnhancements/.agentenhancements/cache/tmp TEMP=/root/project/AgentEnhancements/.agentenhancements/cache/tmp /root/project/AgentEnhancements/.agentenhancements/runtime/venv/bin/python3 /root/project/AgentEnhancements/unified-integration/scripts/runtime.py codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "env AGENT_ENHANCEMENTS_STATE_DIR=/root/project/AgentEnhancements/.agentenhancements AGENT_MEMORY_ROOT=/root/project/AgentEnhancements/.agentenhancements/memory AGENT_ENHANCEMENTS_API_FILE=/root/project/AgentEnhancements/ui.api.json TASK_OBSERVER_WORKSPACE=/root/project/AgentEnhancements/.agentenhancements/memory/task-observer HEADROOM_BIN=/root/project/AgentEnhancements/headroom/target/release/headroom XDG_CACHE_HOME=/root/project/AgentEnhancements/.agentenhancements/cache UV_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/uv PIP_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/pip TIKTOKEN_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/tiktoken HF_HOME=/root/project/AgentEnhancements/.agentenhancements/cache/huggingface TORCH_HOME=/root/project/AgentEnhancements/.agentenhancements/cache/torch npm_config_cache=/root/project/AgentEnhancements/.agentenhancements/cache/npm CARGO_HOME=/root/project/AgentEnhancements/.agentenhancements/cache/cargo CARGO_TARGET_DIR=/root/project/AgentEnhancements/headroom/target PUPPETEER_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/root/project/AgentEnhancements/.agentenhancements/cache/playwright PYTHONPYCACHEPREFIX= TMPDIR=/root/project/AgentEnhancements/.agentenhancements/cache/tmp TMP=/root/project/AgentEnhancements/.agentenhancements/cache/tmp TEMP=/root/project/AgentEnhancements/.agentenhancements/cache/tmp /root/project/AgentEnhancements/.agentenhancements/runtime/venv/bin/python3 /root/project/AgentEnhancements/unified-integration/scripts/runtime.py codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "env AGENT_ENHANCEMENTS_STATE_DIR=/root/project/AgentEnhancements/.agentenhancements AGENT_MEMORY_ROOT=/root/project/AgentEnhancements/.agentenhancements/memory AGENT_ENHANCEMENTS_API_FILE=/root/project/AgentEnhancements/ui.api.json TASK_OBSERVER_WORKSPACE=/root/project/AgentEnhancements/.agentenhancements/memory/task-observer HEADROOM_BIN=/root/project/AgentEnhancements/headroom/target/release/headroom XDG_CACHE_HOME=/root/project/AgentEnhancements/.agentenhancements/cache UV_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/uv PIP_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/pip TIKTOKEN_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/tiktoken HF_HOME=/root/project/AgentEnhancements/.agentenhancements/cache/huggingface TORCH_HOME=/root/project/AgentEnhancements/.agentenhancements/cache/torch npm_config_cache=/root/project/AgentEnhancements/.agentenhancements/cache/npm CARGO_HOME=/root/project/AgentEnhancements/.agentenhancements/cache/cargo CARGO_TARGET_DIR=/root/project/AgentEnhancements/headroom/target PUPPETEER_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/root/project/AgentEnhancements/.agentenhancements/cache/playwright PYTHONPYCACHEPREFIX= TMPDIR=/root/project/AgentEnhancements/.agentenhancements/cache/tmp TMP=/root/project/AgentEnhancements/.agentenhancements/cache/tmp TEMP=/root/project/AgentEnhancements/.agentenhancements/cache/tmp /root/project/AgentEnhancements/.agentenhancements/runtime/venv/bin/python3 /root/project/AgentEnhancements/unified-integration/scripts/runtime.py codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "env AGENT_ENHANCEMENTS_STATE_DIR=/root/project/AgentEnhancements/.agentenhancements AGENT_MEMORY_ROOT=/root/project/AgentEnhancements/.agentenhancements/memory AGENT_ENHANCEMENTS_API_FILE=/root/project/AgentEnhancements/ui.api.json TASK_OBSERVER_WORKSPACE=/root/project/AgentEnhancements/.agentenhancements/memory/task-observer HEADROOM_BIN=/root/project/AgentEnhancements/headroom/target/release/headroom XDG_CACHE_HOME=/root/project/AgentEnhancements/.agentenhancements/cache UV_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/uv PIP_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/pip TIKTOKEN_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/tiktoken HF_HOME=/root/project/AgentEnhancements/.agentenhancements/cache/huggingface TORCH_HOME=/root/project/AgentEnhancements/.agentenhancements/cache/torch npm_config_cache=/root/project/AgentEnhancements/.agentenhancements/cache/npm CARGO_HOME=/root/project/AgentEnhancements/.agentenhancements/cache/cargo CARGO_TARGET_DIR=/root/project/AgentEnhancements/headroom/target PUPPETEER_CACHE_DIR=/root/project/AgentEnhancements/.agentenhancements/cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/root/project/AgentEnhancements/.agentenhancements/cache/playwright PYTHONPYCACHEPREFIX= TMPDIR=/root/project/AgentEnhancements/.agentenhancements/cache/tmp TMP=/root/project/AgentEnhancements/.agentenhancements/cache/tmp TEMP=/root/project/AgentEnhancements/.agentenhancements/cache/tmp /root/project/AgentEnhancements/.agentenhancements/runtime/venv/bin/python3 /root/project/AgentEnhancements/unified-integration/scripts/runtime.py codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

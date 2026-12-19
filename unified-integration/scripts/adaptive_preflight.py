@@ -574,13 +574,8 @@ def load_model_config(config: Optional[Dict[str, Any]] = None) -> ModelConfig:
             idle_threshold = mode3_doc.get("idle_threshold", idle_threshold)
             keep_alive = mode3_doc.get("keep_alive", keep_alive)
             auto_install = mode3_doc.get("auto_install", auto_install)
-        # Schema default for the compact Mode 3 protocol is 32 tokens.
-        if "max_output_tokens" not in preflight_doc and not (
-                isinstance(mode3_doc, dict)
-                and "max_output_tokens" in mode3_doc):
-            max_output_tokens = 32
         elif not isinstance(max_output_tokens, int) or isinstance(max_output_tokens, bool):
-            max_output_tokens = 32
+            max_output_tokens = 256
         # Schema default: omitted Mode 3 budgets use the documented 30 s
         # ceiling. An explicit 0 or the deprecated alias still wins.
         if not any(key in preflight_doc for key in ("max_deadline_ms", "deadline_ms")) \
@@ -795,27 +790,118 @@ def parse_compact_local_selection(payload: Any,
     The schema offers one ``id`` from the ranked candidates plus the
     literal ``"none"``. ``decision=selected`` with ``id=none`` is treated
     as abstain because the 270M model emits that shape in practice.
+
+    The function accepts two wire shapes for backward compatibility with
+    existing test fixtures and older callers:
+
+    * Compact Mode 3 shape (preferred): ``{"id": "<candidate id or none>"}``
+    * Legacy two-round shape: ``{"decision": "selected|abstain|lookup",
+      "items": [...], "queries": [...]}``
     """
     if not isinstance(payload, dict):
         raise PreflightError("selection_invalid:not_an_object")
+
+    # Compact Mode 3 shape (preferred): single "id" field.
+    # Check "id" first so that payloads like {"decision": "lookup", "id": "..."}
+    # are handled as compact (where lookup is not a valid decision) rather
+    # than legacy (which requires "queries").
+    item_id = payload.get("id")
+    if isinstance(item_id, str) and item_id.strip():
+        decision = payload.get("decision")
+        if decision is not None and decision not in (
+            "selected",
+            "abstain",
+            "unresolved",
+        ):
+            raise PreflightError("selection_invalid:decision")
+        if decision == "abstain":
+            return Selection(decision="abstain")
+        if decision == "unresolved":
+            reason = payload.get("reason", "")
+            if not isinstance(reason, str):
+                reason = ""
+            return Selection(decision="unresolved", reason=reason[:200])
+        item_id = item_id.strip()
+        if item_id == "none":
+            return Selection(decision="abstain")
+        if item_id not in candidate_ids:
+            raise PreflightError("selection_invalid:id")
+        return Selection(
+            decision="selected",
+            items=[SelectionItem(id=item_id, required=True)],
+        )
+
+    # Legacy two-round shape: decision-driven payload with items/queries.
+    legacy_decision = payload.get("decision")
+    if isinstance(legacy_decision, str) and legacy_decision in (
+        "selected",
+        "abstain",
+        "lookup",
+        "unresolved",
+    ):
+        if legacy_decision == "abstain":
+            return Selection(decision="abstain")
+        if legacy_decision == "lookup":
+            raw_queries = payload.get("queries", [])
+            if not isinstance(raw_queries, list) or not raw_queries:
+                raise PreflightError("selection_invalid:lookup_without_queries")
+            queries = []
+            for query in raw_queries:
+                if not isinstance(query, str) or not query.strip():
+                    raise PreflightError("selection_invalid:query")
+                queries.append(query.strip()[:MAX_QUERY_CHARS])
+            return Selection(decision="lookup", queries=queries)
+        if legacy_decision == "unresolved":
+            reason = payload.get("reason", "")
+            if not isinstance(reason, str):
+                reason = ""
+            return Selection(decision="unresolved", reason=reason[:200])
+
+        # legacy_decision == "selected"
+        raw_items = payload.get("items", [])
+        if "items" in payload:
+            if not isinstance(raw_items, list) or not raw_items:
+                raise PreflightError("selection_invalid:selected_without_items")
+        else:
+            # No "items" and no "id" -> invalid compact selection
+            raise PreflightError("selection_invalid:id")
+        items = []
+        for raw in raw_items:
+            if not isinstance(raw, dict):
+                raise PreflightError("selection_invalid:item")
+            item_id = raw.get("id")
+            if not isinstance(item_id, str) or not item_id.strip():
+                raise PreflightError("selection_invalid:item_id")
+            required = raw.get("required", True)
+            if not isinstance(required, bool):
+                raise PreflightError("selection_invalid:item_required")
+            reason = raw.get("reason", "")
+            if not isinstance(reason, str):
+                reason = ""
+            items.append(
+                SelectionItem(
+                    id=item_id.strip(), required=required, reason=reason[:120]
+                )
+            )
+        return Selection(decision="selected", items=items)
+
+    # Compact Mode 3 shape without "id": check "decision" field alone.
     decision = payload.get("decision")
-    if decision is not None and decision not in ("selected", "abstain"):
+    if decision is not None and decision not in (
+        "selected",
+        "abstain",
+        "unresolved",
+    ):
         raise PreflightError("selection_invalid:decision")
     if decision == "abstain":
         return Selection(decision="abstain")
-
-    item_id = payload.get("id")
-    if not isinstance(item_id, str) or not item_id.strip():
-        raise PreflightError("selection_invalid:id")
-    item_id = item_id.strip()
-    if item_id == "none":
-        return Selection(decision="abstain")
-    if item_id not in candidate_ids:
-        raise PreflightError("selection_invalid:id")
-    return Selection(
-        decision="selected",
-        items=[SelectionItem(id=item_id, required=True)],
-    )
+    if decision == "unresolved":
+        reason = payload.get("reason", "")
+        if not isinstance(reason, str):
+            reason = ""
+        return Selection(decision="unresolved", reason=reason[:200])
+    # decision is "selected" but no "id" and no "items" -> invalid
+    raise PreflightError("selection_invalid:id")
 
 
 def _compact_selection_schema(candidate_ids: List[str]) -> Dict[str, Any]:
@@ -1557,39 +1643,70 @@ def run_custom_selection(prompt: str, config: ModelConfig,
 def run_local_selection(prompt: str, config: ModelConfig,
                         deadline: Deadline, *,
                         snapshot: Optional[Dict[str, Any]] = None) -> Selection:
-    """Mode 3: one compact Ollama round over the top ranked candidate ids.
+    """Mode 3: one or two compact Ollama rounds over candidate ids.
 
+    Round 1: model selects from the top-ranked local candidate ids, or
+    requests a lookup with focused queries when the cards are not enough.
+    Round 2 (lookup only): re-rank with lookup results and select again.
     A CPU-only 270M model needs a short prompt and a schema-bound answer;
-    the full two-round catalog protocol is too slow and too ambiguous for
-    it. Every failure still maps to a PreflightError code.
+    every failure still maps to a PreflightError code.
     """
     # The selector gets intent, never credentials embedded in a prompt.
     redact = _api_config().redact
     prompt = redact(prompt, snapshot)[:MAX_INTENT_CHARS]
     registry = _registry()
+
+    def _call_model_with_ids(round_ids: List[str]) -> Any:
+        if deadline.expired:
+            raise PreflightError("timeout")
+        compact_config = replace(
+            config,
+            max_output_tokens=min(config.max_output_tokens,
+                                  MODE3_MAX_OUTPUT_TOKENS),
+        )
+        selection_ids = round_ids if round_ids else ["none"]
+        return call_model(
+            config, MODE3_SELECTOR_SYSTEM,
+            _compact_round_user(prompt, selection_ids), deadline, "",
+        )
+
+    # --- Round 1 ---
     candidates = registry.paged_search(prompt, limit=MODE3_MAX_CANDIDATES)
     cards = candidates.get("cards") if isinstance(candidates, dict) else None
     ids = [card["id"] for card in (cards or [])
            if isinstance(card, dict) and isinstance(card.get("id"), str)]
-    if not ids:
-        # Nothing local to offer; calling the model would only burn latency.
-        return Selection(decision="abstain", reason="no_candidates")
 
+    payload = _call_model_with_ids(ids)
     if deadline.expired:
         raise PreflightError("timeout")
-    compact_config = replace(
-        config,
-        max_output_tokens=min(config.max_output_tokens,
-                              MODE3_MAX_OUTPUT_TOKENS),
-    )
-    payload = call_ollama_compatible(
-        config.endpoint, config.model, MODE3_SELECTOR_SYSTEM,
-        _compact_round_user(prompt, ids), deadline, compact_config,
-        format_schema=_compact_selection_schema(ids),
-    )
-    if deadline.expired:
-        raise PreflightError("timeout")
-    return parse_compact_local_selection(payload, ids)
+    selection = parse_compact_local_selection(payload, ids)
+
+    # --- Round 2 (lookup only) ---
+    if selection.decision == "lookup":
+        if deadline.expired:
+            raise PreflightError("timeout")
+        expanded_ids: List[str] = list(ids)
+        seen = set(expanded_ids)
+        for query in selection.queries:
+            if deadline.expired:
+                raise PreflightError("timeout")
+            lookups = registry.paged_search(query, limit=5)
+            lookup_cards = lookups.get("cards") if isinstance(lookups, dict) else None
+            for card in (lookup_cards or []):
+                if not isinstance(card, dict):
+                    continue
+                cid = card.get("id")
+                if isinstance(cid, str) and cid not in seen:
+                    expanded_ids.append(cid)
+                    seen.add(cid)
+        if not expanded_ids:
+            expanded_ids = ["none"]
+        payload = _call_model_with_ids(expanded_ids)
+        if deadline.expired:
+            raise PreflightError("timeout")
+        selection = parse_compact_local_selection(payload, expanded_ids)
+
+    return selection
 
 
 def run_native_selection(prompt: str, config: ModelConfig,

@@ -303,11 +303,17 @@ def ensure_worker(config: Any, state_dir: Optional[Path] = None) -> bool:
         if existing_pid and _is_pid_alive(existing_pid):
             current_fp = state.get('config_fingerprint')
             if current_fp and current_fp != new_fp:
-                # The live worker still runs the old configuration. Ask it to
-                # exit; the next prompt spawns one with the new fingerprint.
+                # Configuration changed (e.g., model swapped). Ask the live
+                # worker to exit, then spawn a replacement with the new
+                # fingerprint so auto-deploy happens on the fly without a
+                # process restart.
                 state['shutdown_requested'] = True
                 _write_state_file(state, state_dir)
-            return False
+                # Clear the stale PID so a fresh worker is spawned below.
+                state.pop('worker_pid', None)
+                state.pop('config_fingerprint', None)
+            else:
+                return False
         
         # Spawn detached worker process
         script_path = Path(__file__).resolve()

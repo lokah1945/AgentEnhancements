@@ -35,13 +35,13 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
-from urllib.parse import urlsplit
 
 # Import from adaptive_preflight (no circular import since we don't import back)
-from adaptive_preflight import (
+from adaptive_preflight import (  # noqa: F401 - re-exported for lifecycle
     ModelConfig,
     ProvisionResult,
     MODE_LOCAL,
+    _valid_ollama_endpoint,
 )
 
 # Configure logging
@@ -79,15 +79,6 @@ class ModelState:
     model_available: bool = False
 
 
-@dataclass
-class ProvisionProgress:
-    """Progress information during provisioning."""
-    stage: str  # "checking", "installing_ollama", "starting_service", "pulling_model", "verifying", "complete", "failed"
-    message: str
-    progress_percent: int = 0
-    details: Dict[str, Any] = field(default_factory=dict)
-
-
 # Global state for background monitoring
 _background_monitors: Dict[str, threading.Thread] = {}
 _monitor_stop_events: Dict[str, threading.Event] = {}
@@ -111,32 +102,6 @@ def _get_model_state(config: ModelConfig) -> ModelState:
                 model=config.model
             )
         return _model_states[key]
-
-
-def _valid_ollama_endpoint(endpoint: str) -> bool:
-    """Validate endpoint is a local loopback address."""
-    try:
-        parts = urlsplit(endpoint)
-    except ValueError:
-        return False
-    if parts.scheme not in ("http", "https"):
-        return False
-    if not bool(parts.netloc):
-        return False
-    if parts.username is not None or parts.password is not None:
-        return False
-    if parts.fragment:
-        return False
-    host = parts.hostname or ""
-    if host not in ("127.0.0.1", "localhost", "::1"):
-        try:
-            import ipaddress
-            ip = ipaddress.ip_address(host)
-            if not ip.is_loopback:
-                return False
-        except ValueError:
-            return False
-    return True
 
 
 def check_ollama_installed() -> Tuple[bool, Optional[str]]:
@@ -663,24 +628,12 @@ def ensure_model_ready_for_preflight(config: ModelConfig,
     """
     Main integration point for preflight_context.
     Call this at the start of preflight_context when mode == MODE_LOCAL.
-
-    Compatibility: If adaptive_preflight.provision_ollama_if_needed is mocked (e.g., in tests),
-    this function will delegate to it for backward compatibility with existing tests.
+    Non-blocking: a missing service or model starts background
+    provisioning and returns immediately (the prompt runs Mode 0).
     """
     # Validate endpoint security
     if not _valid_ollama_endpoint(config.endpoint):
         return ProvisionResult(False, f"Invalid endpoint (non-loopback): {config.endpoint}")
-
-    # Compatibility: Check if adaptive_preflight.provision_ollama_if_needed is mocked
-    # This allows existing tests that mock provision_ollama_if_needed to work
-    try:
-        import adaptive_preflight as ap_module
-        from unittest.mock import MagicMock
-        if isinstance(getattr(ap_module, 'provision_ollama_if_needed', None), MagicMock):
-            # Delegates to the mocked function for test compatibility
-            return ap_module.provision_ollama_if_needed(config)
-    except Exception:
-        pass  # Not mocked, continue with enhanced provisioning
 
     # Check and provision if needed
     return check_model_availability(

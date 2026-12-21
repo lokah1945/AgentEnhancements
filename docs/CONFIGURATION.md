@@ -140,24 +140,30 @@ the `preflight` section of the same private `ui.api.json`:
 "preflight_mode3": {"provider": "ollama", "endpoint": "http://127.0.0.1:11434",
                     "model": "functiongemma:270m", "device": "cpu",
                     "context_length": 1024, "max_output_tokens": 32,
-                    "max_deadline_ms": 30000, "keep_alive": -1, "idle_threshold": 15}
+                    "max_deadline_ms": 30000, "keep_alive": -1,
+                    "idle_threshold": 15}
 ```
 
-`0` (or a missing section) keeps the default discovery cards. `1` uses the
-host agent's own model; no endpoint or key is needed. `2` uses a custom
+`0` (or a missing section) keeps the default discovery cards. `1` renders
+the same cards and lets the host agent's own model choose; no endpoint or
+key is needed. `2` uses a custom
 HTTPS endpoint with `endpoint` (HTTPS base URL), `sdk` (`openai` or
 `anthropic`), `model`, and the key held in `api_keys[api_key_ref]` of this
 file. `3` uses a local Ollama instance (`endpoint` default
 `http://127.0.0.1:11434`, `model` default `functiongemma:270m`, `device`
 `cpu|gpu|auto`, `context_length`, `max_output_tokens`,
 `max_deadline_ms`, `keep_alive`, `idle_threshold`); no API key required.
-Custom fields are kept but unused on mode 0. The former host-native selection
-mode was removed in AE-003; modes 0, 1, 2, 3 are all valid. No environment
+Mode 2 and Mode 3 settings are validated when loaded and fail closed: an
+invalid Mode 2 origin, SDK, model or key reference, or a non-loopback Mode 3
+endpoint, runs Mode 0 with a `mode2_settings_invalid:<field>` or
+`mode3_settings_invalid:<field>` diagnosis. Settings for other modes are
+kept but unused. The former host-native selection mode was removed in
+AE-003; modes 0, 1, 2, 3 are all valid. No environment
 variable, keyring, key file or `model.json` is a runtime key or settings
 source. Every failure falls back to the default cards for that turn with one
 stderr diagnosis line.
 See [ADAPTIVE_PREFLIGHT.md](ADAPTIVE_PREFLIGHT.md) for the full contract,
-protocols, deadlines, verification and the CONTRACT §8.5 deviation note.
+protocols, deadlines, verification and the live verification commands.
 
 ### Environment variables (immutable interface, CONTRACT §8.2)
 
@@ -249,8 +255,9 @@ directory to be inside the checkout). XDG data settings do not move it.
   `preflight.key` once. Isolated tests use `AGENT_ENHANCEMENTS_API_FILE`.
 
 - **Variable:** `AE_PREFLIGHT_DEADLINE_MS`
-  - **Purpose:** Adaptive preflight total phase deadline (pilot knob)
-  - **Default:** `2000`
+  - **Purpose:** Adaptive preflight total phase deadline (overrides the
+    mode default; Mode 3 is capped at 7200)
+  - **Default:** unset (Mode 2: `6000`, Mode 3: `7200`)
 
 All shipped scripts resolve their installation root from their own file
 location first and let the environment override it - nothing requires the
@@ -394,11 +401,12 @@ recognized authentication fields and configured credentials. Authenticated
 embeddings/vision requests refuse redirects. Public arXiv/news response
 caches also use private storage below `AGENT_MEMORY_ROOT`.
 
-Preflight Mode 2 (custom selector; historically Mode 1 in AE-003) transmits the bounded,
-redacted user prompt and public capability metadata to the configured endpoint.
-Redaction protects known
-credential values and recognizable authentication patterns; it does not
-classify every possible private source snippet. Mode 0 stays local.
+Preflight Mode 2 (custom selector; historically Mode 1 in AE-003) transmits
+the bounded, redacted user prompt and public capability metadata to the
+configured endpoint. Redaction protects known credential values and
+recognizable authentication patterns; it does not classify every possible
+private source snippet. Modes 0 and 1 stay local; Mode 3 talks only to a
+loopback Ollama.
 
 ## Checkout-local AE storage
 

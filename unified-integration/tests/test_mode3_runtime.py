@@ -282,7 +282,10 @@ def test_mode3_deadline_defaults_to_7_2_seconds(monkeypatch):
     monkeypatch.delenv(ap.ENV_DEADLINE_MS, raising=False)
     assert ap.deadline_seconds_for_config(mode3_config()) == 7.2
     assert ap.deadline_seconds_for_config(
-        mode3_config(mode=ap.MODE_CUSTOM)) == 2.0
+        mode3_config(mode=ap.MODE_CUSTOM)) == ap.MODE2_DEFAULT_DEADLINE_SECONDS == 6.0
+    assert ap.deadline_seconds_for_config(
+        mode3_config(mode=ap.MODE_CUSTOM, deadline_ms=2500)) == 2.5
+    assert ap.deadline_seconds_for_config() == 2.0
 
 
 def test_deadline_env_override_wins(monkeypatch):

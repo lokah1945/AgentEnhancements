@@ -246,16 +246,16 @@ def test_mode3_rejects_non_localhost_endpoint_at_runtime():
         })
         config = tc.module.load_model_config()
 
-        # Config load should pass (deferred validation)
-        assert config.mode == 3
-        assert config.diagnosis == ""
+        # Fail closed at load: no request may reach a non-loopback host.
+        assert config.mode == 0
+        assert config.diagnosis == "mode3_settings_invalid:endpoint"
+        assert ap._valid_ollama_endpoint("http://evil.com:11434") is False
 
-        # But provisioning should fail
-        # We can't easily test the actual provisioning without network,
-        # but we can verify the validator is called
-        assert ap._valid_ollama_endpoint(config.endpoint) == False
-
-        return {"config_mode": config.mode, "endpoint": config.endpoint, "validator_result": False}
+        result = tc.module.preflight_context(
+            "codex", "test prompt", {}, fallback=lambda a, p: "legacy context")
+        assert result.effective_mode == 0
+        assert result.context == "legacy context"
+        return {"config_mode": config.mode, "validator_result": False}
     finally:
         tc.cleanup()
 
@@ -275,7 +275,7 @@ def test_no_credentials_in_prompts_redaction():
         config = tc.module.load_model_config()
 
         # Mock provisioning success
-        with patch.object(tc.module, 'provision_ollama_if_needed',
+        with patch.object(tc.module, '_mode3_readiness',
                           return_value=tc.module.ProvisionResult(True, "OK")):
             deadline = tc.module.Deadline(5.0)
 
@@ -367,7 +367,7 @@ def test_fallback_on_model_pull_failure():
         def mock_provision(config):
             return tc.module.ProvisionResult(False, "Failed to pull model: connection refused")
 
-        with patch.object(tc.module, 'provision_ollama_if_needed', side_effect=mock_provision):
+        with patch.object(tc.module, '_mode3_readiness', side_effect=mock_provision):
             result = tc.module.preflight_context(
                 "codex", "test prompt", {},
                 fallback=lambda a, p: "legacy context"
@@ -399,7 +399,7 @@ def test_fallback_on_timeout():
         })
         config = tc.module.load_model_config()
 
-        with patch.object(tc.module, 'provision_ollama_if_needed',
+        with patch.object(tc.module, '_mode3_readiness',
                           return_value=tc.module.ProvisionResult(True, "OK")):
             deadline = tc.module.Deadline(0.5)  # 500ms deadline
 
@@ -428,7 +428,7 @@ def test_fallback_on_invalid_json():
         })
         config = tc.module.load_model_config()
 
-        with patch.object(tc.module, 'provision_ollama_if_needed',
+        with patch.object(tc.module, '_mode3_readiness',
                           return_value=tc.module.ProvisionResult(True, "OK")):
             deadline = tc.module.Deadline(5.0)
 
@@ -457,7 +457,7 @@ def test_fallback_on_schema_validation_failure():
         })
         config = tc.module.load_model_config()
 
-        with patch.object(tc.module, 'provision_ollama_if_needed',
+        with patch.object(tc.module, '_mode3_readiness',
                           return_value=tc.module.ProvisionResult(True, "OK")):
             deadline = tc.module.Deadline(5.0)
 
@@ -486,7 +486,7 @@ def test_fallback_on_fictitious_ids():
         })
         config = tc.module.load_model_config()
 
-        with patch.object(tc.module, 'provision_ollama_if_needed',
+        with patch.object(tc.module, '_mode3_readiness',
                           return_value=tc.module.ProvisionResult(True, "OK")):
             deadline = tc.module.Deadline(5.0)
 
@@ -529,7 +529,7 @@ def test_no_credentials_in_stderr_diagnostics():
             def mock_provision(config):
                 return tc.module.ProvisionResult(False, "Failed: api_key=sk-secret123")
 
-            with patch.object(tc.module, 'provision_ollama_if_needed', side_effect=mock_provision):
+            with patch.object(tc.module, '_mode3_readiness', side_effect=mock_provision):
                 result = tc.module.preflight_context(
                     "codex", "test prompt", {},
                     fallback=lambda a, p: "legacy context"
@@ -569,7 +569,7 @@ def test_deadline_enforcement():
         })
         config = tc.module.load_model_config()
 
-        with patch.object(tc.module, 'provision_ollama_if_needed',
+        with patch.object(tc.module, '_mode3_readiness',
                           return_value=tc.module.ProvisionResult(True, "OK")):
             # Test 1: Deadline shorter than delay
             deadline = tc.module.Deadline(0.1)  # 100ms deadline
@@ -593,7 +593,7 @@ def test_deadline_enforcement():
             })
             config2 = tc.module.load_model_config()
 
-            with patch.object(tc.module, 'provision_ollama_if_needed',
+            with patch.object(tc.module, '_mode3_readiness',
                               return_value=tc.module.ProvisionResult(True, "OK")):
                 deadline2 = tc.module.Deadline(0.15)  # 150ms deadline
                 try:
@@ -621,7 +621,7 @@ def test_no_api_key_sent_to_ollama():
         })
         config = tc.module.load_model_config()
 
-        with patch.object(tc.module, 'provision_ollama_if_needed',
+        with patch.object(tc.module, '_mode3_readiness',
                           return_value=tc.module.ProvisionResult(True, "OK")):
             deadline = tc.module.Deadline(5.0)
 
@@ -675,16 +675,17 @@ def test_non_loopback_endpoint_rejected_at_runtime():
         })
         config = tc.module.load_model_config()
 
-        # Config load passes (deferred validation)
-        assert config.mode == 3
-        assert config.endpoint == "http://192.168.1.100:11434"
+        # Fail closed at load: a private-network host is not loopback.
+        assert config.mode == 0
+        assert config.diagnosis == "mode3_settings_invalid:endpoint"
+        assert ap._valid_ollama_endpoint("http://192.168.1.100:11434") is False
 
-        # But the validator rejects it
-        assert ap._valid_ollama_endpoint(config.endpoint) == False
-
-        # If we try to provision, it should fail
-        # We can't easily test the actual provisioning, but we know the endpoint is invalid
-        return {"endpoint": config.endpoint, "validator_result": False}
+        # Even a hand-built config cannot provision against it.
+        forced = ap.ModelConfig(mode=3, endpoint="http://192.168.1.100:11434",
+                                model="functiongemma:270m")
+        assert tc.module.mode3_fast_readiness(forced).success is False
+        assert tc.module.provision_ollama_if_needed(forced).success is False
+        return {"endpoint": forced.endpoint, "validator_result": False}
     finally:
         tc.cleanup()
 

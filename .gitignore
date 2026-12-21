@@ -55,3 +55,11 @@ unified-integration/memory/audit/
 
 # AE-owned runtime, caches, model configuration and memory stay in this checkout.
 /.agentenhancements/
+
+# Local test and smoke-run output (never commit)
+/smoke_output/
+/test_output/
+/unified-integration/test_output/
+.pytest_cache/
+# SQLite memory store created when memory.py runs from its own directory
+/unified-integration/scripts/memory.db

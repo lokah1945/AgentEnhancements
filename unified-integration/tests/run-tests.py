@@ -4,12 +4,24 @@
 Run:  python3 tests/run-tests.py
 Exit code is non-zero when any test fails.
 """
+import atexit
+import os
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS_DIR))
+
+# Hermetic default: the suite must never read the developer's private
+# checkout ui.api.json (keys, live preflight mode). Tests that need a
+# configuration write their own file and override this variable.
+if "AGENT_ENHANCEMENTS_API_FILE" not in os.environ:
+    _isolated = tempfile.mkdtemp(prefix="ae-tests-")
+    atexit.register(shutil.rmtree, _isolated, ignore_errors=True)
+    os.environ["AGENT_ENHANCEMENTS_API_FILE"] = str(Path(_isolated) / "ui.api.json")
 
 loader = unittest.TestLoader()
 suite = unittest.TestSuite()
@@ -65,9 +77,42 @@ for mod in [
     "test_plugin_cache_regressions",
     "test_ops_scripts_regressions",
     "test_ae_regressions",
+    "test_preflight_config_hardening",
 ]:
     suite.addTests(loader.loadTestsFromName(mod))
 
+# Mode 3 (local Ollama) contract, lifecycle and security suites use pytest
+# fixtures; unittest would silently collect nothing from them.
+PYTEST_MODULES = [
+    "test_mode3_runtime.py",
+    "test_mode3_lifecycle.py",
+    "test_mode3_e2e.py",
+    "test_mode3_security.py",
+    "test_mode3_comprehensive.py",
+    "test_provision_ollama_comprehensive.py",
+]
+
+
+def run_pytest_modules() -> bool:
+    """Run the pytest-style suites; required when AE_REQUIRE_PYTEST=1."""
+    import importlib.util
+    import subprocess
+
+    if importlib.util.find_spec("pytest") is None:
+        message = ("pytest is not installed; Mode 3 suites skipped "
+                   "(pip install -r unified-integration/requirements-dev.txt)")
+        if os.environ.get("AE_REQUIRE_PYTEST") == "1":
+            print(f"ERROR: {message}", file=sys.stderr)
+            return False
+        print(f"WARNING: {message}", file=sys.stderr)
+        return True
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+               "-W", "ignore::pytest.PytestReturnNotNoneWarning",
+               *(str(TESTS_DIR / name) for name in PYTEST_MODULES)]
+    return subprocess.run(command, cwd=str(TESTS_DIR), check=False).returncode == 0
+
+
 runner = unittest.TextTestRunner(verbosity=2)
 result = runner.run(suite)
-sys.exit(0 if result.wasSuccessful() else 1)
+pytest_ok = run_pytest_modules()
+sys.exit(0 if result.wasSuccessful() and pytest_ok else 1)

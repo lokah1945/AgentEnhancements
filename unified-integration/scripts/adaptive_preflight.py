@@ -7,50 +7,55 @@ package (architecture review 2026-11-19, "Adaptive Preflight"):
   Mode 0  disabled/missing config - the existing discovery cards
           (runtime.skill_context) run unchanged. No credentials are
           read, no SDK is imported, no network call is made.
-  Mode 1  custom model - this module calls the user-configured
-          endpoint (ui.api.json "preflight") with a bounded, structured
-          request. Historically labelled Mode 2 before AE-003 removed
-          the non-functional host-native mode.
-  Mode 3  local LLM via Ollama - this module calls a local Ollama
-          instance (http://127.0.0.1:11434 by default) with a bounded,
-          structured request for intent extraction and capability ranking.
+  Mode 1  native - the host agent's own model selects. AE makes no
+          selector call; it renders the same bounded candidate cards
+          as Mode 0 and the host model chooses from them.
+  Mode 2  custom endpoint - this module calls the user-configured
+          OpenAI- or Anthropic-compatible HTTPS endpoint
+          (ui.api.json "preflight_mode2") with a bounded, structured
+          request.
+  Mode 3  local LLM via Ollama - this module calls a loopback Ollama
+          instance (http://127.0.0.1:11434 by default) with one compact,
+          schema-bound request over the top ranked candidate ids.
 
 The selector never executes anything. It returns typed registry IDs;
 AgentEnhancements resolves each ID to its canonical source, checks
 live readiness, and renders a bounded package for the main agent.
-Every failure path - timeout, invalid JSON, refusal, fictitious ID,
-unavailable capability, missing key - falls back to Mode 0 for that
-turn and reports a local diagnosis on stderr (never on stdout, which
-OpenCode/Hermes use as the context channel). The model source follows
-the user's explicit choice.
+Every failure path - invalid settings, timeout, invalid JSON, refusal,
+fictitious ID, unavailable capability, missing key - falls back to
+Mode 0 for that turn and reports a local diagnosis on stderr (never on
+stdout, which OpenCode/Hermes use as the context channel).
 
-Configuration: the "preflight" section of the private ui.api.json
-(the single AE configuration file, api_config.config_path()):
+Configuration: the private ui.api.json (the single AE configuration
+file, api_config.config_path()):
 
-    "preflight": {"mode": 0}                            # disabled
-    "preflight": {"mode": 1,                            # custom model
-                  "endpoint": "https://openrouter.ai/api/v1",
-                  "sdk": "openai",                      # or anthropic
-                  "model": "provider/model-id",
-                  "api_key_ref": "PREFLIGHT_API_KEY"}
-    "preflight": {"mode": 3,                            # local LLM via Ollama
-                  "provider": "ollama",
-                  "endpoint": "http://127.0.0.1:11434",
-                  "model": "functiongemma:270m",
-                  "device": "cpu",
-                  "context_length": 1024,
-                  "max_output_tokens": 256}
+    "preflight": {"mode": 0}                          # disabled
+    "preflight": {"mode": 1}                          # native host model
+    "preflight": {"mode": 2},                         # custom endpoint
+    "preflight_mode2": {"endpoint": "https://openrouter.ai/api/v1",
+                        "sdk": "openai",              # or anthropic
+                        "model": "provider/model-id",
+                        "api_key_ref": "PREFLIGHT_API_KEY"}
+    "preflight": {"mode": 3},                         # local Ollama
+    "preflight_mode3": {"provider": "ollama",
+                        "endpoint": "http://127.0.0.1:11434",
+                        "model": "functiongemma:270m"}
 
-  The Mode 1 key is api_keys[api_key_ref] of the same file (first usable
-  key in rotation order). No environment variable, keyring, key file or
-  legacy model.json is consulted at runtime; `api_config.py migrate`
-  imports a legacy model.json/preflight.key once. Numeric mode 2 is
-  rejected and falls back to Mode 0.
+  Settings may also sit directly in "preflight" (legacy layout); the
+  mode-specific section wins. Mode 2 settings are validated when loaded
+  (HTTPS origin without credentials or fragment, sdk, model, key
+  reference); Mode 3 accepts only a loopback endpoint. Invalid settings
+  run Mode 0 with a diagnosis, so a key is never sent to an unvalidated
+  origin. The Mode 2 key is api_keys[api_key_ref] of the same file
+  (round-robin across that reference's keys). No environment variable,
+  keyring, key file or legacy model.json is consulted at runtime;
+  `api_config.py migrate` imports a legacy model.json/preflight.key once.
 
 Deadline: the whole preflight phase shares one monotonic deadline
-(2.0s pilot default; AE_PREFLIGHT_DEADLINE_MS overrides) and at most
-two inference rounds, leaving room for the Mode 0 fallback render
-inside the host's 8-10s hook budget. Late results are discarded.
+(6.0 s for Mode 2, 7.2 s for Mode 3; deadline_ms / max_deadline_ms or
+AE_PREFLIGHT_DEADLINE_MS override it)
+and at most two inference rounds, leaving room for the Mode 0 fallback
+render inside the host's 8-10 s hook budget. Late results are discarded.
 
 The rendered package shares the UserPromptSubmit injection slot with
 the legacy cards (context_budget.MAX_SKILL_CARDS, 400 tokens): on a
@@ -123,6 +128,10 @@ REPO_ROOT = SCRIPT_DIR.parent.parent
 #: hooks allow 8-10s, the fallback render needs ~100ms, so 2s leaves
 #: generous headroom while bounding added latency.
 DEFAULT_DEADLINE_SECONDS = 2.0
+#: Mode 2 default: a remote selector with a strict JSON schema needs ~3-5 s
+#: (measured on OpenRouter, 2026-12-21); 6 s stays inside the host hook
+#: budget with room for the Mode 0 fallback render.
+MODE2_DEFAULT_DEADLINE_SECONDS = 6.0
 MIN_DEADLINE_SECONDS = 0.1
 MAX_DEADLINE_SECONDS = 8.0
 
@@ -144,6 +153,11 @@ MODE3_DEADLINE_SECONDS = MODE3_HOOK_DEADLINE_SECONDS
 MODE3_MAX_CANDIDATES = 6
 MODE3_MAX_OUTPUT_TOKENS = 24
 MODE3_KEEP_ALIVE = -1
+MODE3_DEFAULT_ENDPOINT = "http://127.0.0.1:11434"
+MODE3_DEFAULT_MODEL = "functiongemma:270m"
+#: Schema default for the compact Mode 3 protocol (docs: 32, range 32-8192).
+MODE3_DEFAULT_OUTPUT_TOKENS = 32
+MODE3_DEVICES = ("cpu", "gpu", "auto")
 
 ENV_DEADLINE_MS = "AE_PREFLIGHT_DEADLINE_MS"
 DEFAULT_KEY_REF = "PREFLIGHT_API_KEY"
@@ -274,7 +288,7 @@ class ModelConfig:
     provider: str = "ollama"
     device: str = "cpu"
     context_length: int = 1024
-    max_output_tokens: int = 256
+    max_output_tokens: int = MODE3_DEFAULT_OUTPUT_TOKENS
     #: Optional per-config budget; 0 means "use the mode default".
     #: Deprecated for Mode 3: ``max_deadline_ms`` is preferred there.
     deadline_ms: int = 0
@@ -314,14 +328,15 @@ class ModelConfig:
             # Mode 3: Local Ollama - apply smart defaults
             return ModelConfig(
                 mode=MODE_LOCAL,
-                endpoint=self.endpoint or "http://127.0.0.1:11434",
+                endpoint=self.endpoint or MODE3_DEFAULT_ENDPOINT,
                 sdk="",
-                model=self.model or "functiongemma:270m",
+                model=self.model or MODE3_DEFAULT_MODEL,
                 api_key_ref="",
                 provider=self.provider or "ollama",
                 device=self.device or "cpu",
                 context_length=self.context_length or 1024,
-                max_output_tokens=self.max_output_tokens or 256,
+                max_output_tokens=(self.max_output_tokens
+                                   or MODE3_DEFAULT_OUTPUT_TOKENS),
                 deadline_ms=self.deadline_ms,
                 max_deadline_ms=self.max_deadline_ms,
                 idle_threshold=self.idle_threshold,
@@ -455,36 +470,40 @@ def _valid_endpoint(endpoint: str) -> bool:
 
 
 def _valid_ollama_endpoint(endpoint: str) -> bool:
-    """HTTP/HTTPS origin for local Ollama, no credentials, no fragment."""
+    """Canonical Mode 3 origin check (shared by provisioning and lifecycle).
+
+    HTTP/HTTPS base URL to a loopback host (``localhost``, 127.0.0.0/8,
+    ``::1`` or IPv4-mapped loopback), with a valid port, no credentials,
+    no query and no fragment. Hostnames that merely resolve to loopback
+    (``*.nip.io``, ``localtest.me``) are refused: DNS can be rebound.
+    """
+    if not isinstance(endpoint, str):
+        return False
     try:
         parts = urlsplit(endpoint)
+        port = parts.port  # raises ValueError for 0-65535 overflow
     except ValueError:
         return False
-    if parts.scheme not in ("http", "https"):
-        return False
-    if not bool(parts.netloc):
+    if parts.scheme not in ("http", "https") or not parts.netloc:
         return False
     if parts.username is not None or parts.password is not None:
         return False
-    if parts.fragment:
+    if parts.query or parts.fragment:
         return False
-    # Security: only allow localhost/loopback for Mode 3
-    host = parts.hostname or ""
-    if host not in ("127.0.0.1", "localhost", "::1"):
-        try:
-            import ipaddress
-            ip = ipaddress.ip_address(host)
-            # Check both direct loopback and IPv4-mapped IPv6 loopback
-            if not ip.is_loopback:
-                # Check if it's an IPv4-mapped IPv6 address (e.g., ::ffff:127.0.0.1)
-                if ip.version == 6 and ip.ipv4_mapped is not None:
-                    if not ip.ipv4_mapped.is_loopback:
-                        return False
-                else:
-                    return False
-        except ValueError:
-            return False
-    return True
+    if port is not None and not 1 <= port <= 65535:
+        return False
+    host = (parts.hostname or "").lower()
+    if host == "localhost":
+        return True
+    try:
+        import ipaddress
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if ip.is_loopback:
+        return True
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return bool(mapped is not None and mapped.is_loopback)
 
 
 def _valid_custom_endpoint(endpoint: str) -> bool:
@@ -544,7 +563,8 @@ def load_model_config(config: Optional[Dict[str, Any]] = None) -> ModelConfig:
     provider = preflight_doc.get("provider", "")
     device = preflight_doc.get("device", "cpu")
     context_length = preflight_doc.get("context_length", 1024)
-    max_output_tokens = preflight_doc.get("max_output_tokens", 256)
+    max_output_tokens = preflight_doc.get("max_output_tokens",
+                                          MODE3_DEFAULT_OUTPUT_TOKENS)
     deadline_ms = preflight_doc.get("deadline_ms", 0)
     max_deadline_ms = preflight_doc.get("max_deadline_ms", 0)
     idle_threshold = preflight_doc.get("idle_threshold", 15)
@@ -574,8 +594,6 @@ def load_model_config(config: Optional[Dict[str, Any]] = None) -> ModelConfig:
             idle_threshold = mode3_doc.get("idle_threshold", idle_threshold)
             keep_alive = mode3_doc.get("keep_alive", keep_alive)
             auto_install = mode3_doc.get("auto_install", auto_install)
-        elif not isinstance(max_output_tokens, int) or isinstance(max_output_tokens, bool):
-            max_output_tokens = 256
         # Schema default: omitted Mode 3 budgets use the documented 30 s
         # ceiling. An explicit 0 or the deprecated alias still wins.
         if not any(key in preflight_doc for key in ("max_deadline_ms", "deadline_ms")) \
@@ -583,7 +601,34 @@ def load_model_config(config: Optional[Dict[str, Any]] = None) -> ModelConfig:
                             for key in ("max_deadline_ms", "deadline_ms")):
             max_deadline_ms = 30000
 
-    # Create base config and apply smart defaults
+    def _int_field(value: Any, default: int, low: int, high: int) -> int:
+        """Non-integers use the default; integers clamp to the range."""
+        if type(value) is not int:
+            return default
+        return min(max(value, low), high)
+
+    if mode == MODE_CUSTOM:
+        # Fail closed before any key can be selected: a Mode 2 key must
+        # only ever travel to a validated HTTPS origin (CONTRACT 8.5).
+        if not isinstance(endpoint, str) or not _valid_custom_endpoint(endpoint):
+            return ModelConfig(diagnosis="mode2_settings_invalid:endpoint")
+        if sdk not in VALID_SDKS:
+            return ModelConfig(diagnosis="mode2_settings_invalid:sdk")
+        if not isinstance(model, str) or not model.strip():
+            return ModelConfig(diagnosis="mode2_settings_invalid:model")
+        if (not isinstance(key_ref, str)
+                or not _api_config().REFERENCE_PATTERN.match(key_ref)):
+            return ModelConfig(diagnosis="mode2_settings_invalid:api_key_ref")
+    elif mode == MODE_LOCAL:
+        if provider not in ("", "ollama"):
+            return ModelConfig(diagnosis="mode3_settings_invalid:provider")
+        if endpoint in ("", None):
+            endpoint = MODE3_DEFAULT_ENDPOINT
+        if not isinstance(endpoint, str) or not _valid_ollama_endpoint(endpoint):
+            return ModelConfig(diagnosis="mode3_settings_invalid:endpoint")
+        if model is not None and not isinstance(model, str):
+            return ModelConfig(diagnosis="mode3_settings_invalid:model")
+
     base_config = ModelConfig(
         mode=mode,
         endpoint=endpoint if isinstance(endpoint, str) else "",
@@ -591,28 +636,22 @@ def load_model_config(config: Optional[Dict[str, Any]] = None) -> ModelConfig:
         model=model.strip() if isinstance(model, str) else "",
         api_key_ref=key_ref if isinstance(key_ref, str) else DEFAULT_KEY_REF,
         provider=provider if isinstance(provider, str) else "",
-        device=device if isinstance(device, str) else "cpu",
-        context_length=context_length if isinstance(context_length, int) else 1024,
-        max_output_tokens=max_output_tokens if isinstance(max_output_tokens, int) else 256,
-        deadline_ms=(deadline_ms if isinstance(deadline_ms, int)
-                     and not isinstance(deadline_ms, bool) else 0),
-        max_deadline_ms=(max_deadline_ms if isinstance(max_deadline_ms, int)
-                         and not isinstance(max_deadline_ms, bool)
+        device=device if device in MODE3_DEVICES else "cpu",
+        context_length=_int_field(context_length, 1024, 256, 32768),
+        max_output_tokens=_int_field(max_output_tokens,
+                                     MODE3_DEFAULT_OUTPUT_TOKENS, 32, 8192),
+        deadline_ms=(deadline_ms if type(deadline_ms) is int
+                     and deadline_ms > 0 else 0),
+        max_deadline_ms=(max_deadline_ms if type(max_deadline_ms) is int
                          and max_deadline_ms >= 0 else 0),
-        idle_threshold=(
-            min(max(idle_threshold, 1), 1440)
-            if isinstance(idle_threshold, int)
-            and not isinstance(idle_threshold, bool) else 15
-        ),
+        idle_threshold=_int_field(idle_threshold, 15, 1, 1440),
         keep_alive=(keep_alive if isinstance(keep_alive, (int, str))
                     and not isinstance(keep_alive, bool) else MODE3_KEEP_ALIVE),
         auto_install=auto_install if isinstance(auto_install, bool) else False,
     )
 
-    # Apply smart defaults per mode (only mode is required from config)
-    config_with_defaults = base_config.apply_defaults()
-
-    return config_with_defaults
+    # Apply per-mode defaults (only "mode" is required from config).
+    return base_config.apply_defaults()
 
 
 def _read_model_snapshot() -> tuple[ModelConfig, Dict[str, Any]]:
@@ -629,7 +668,7 @@ def deadline_seconds_for_config(config: Optional[ModelConfig] = None) -> float:
 
     Precedence: AE_PREFLIGHT_DEADLINE_MS > Mode 3 ``max_deadline_ms`` >
     deprecated ``deadline_ms`` alias > mode default (7.2 s for Mode 3,
-    2.0 s otherwise). Everything is bounded by MIN/MAX_DEADLINE_SECONDS.
+    6.0 s for Mode 2, 2.0 s otherwise). Everything is bounded by MIN/MAX_DEADLINE_SECONDS.
     For Mode 3 the env override is additionally capped at
     MODE3_HOOK_DEADLINE_SECONDS (7.2 s), so no external knob can push the
     hook past the host's budget; other modes keep the pre-existing 8.0 s
@@ -638,8 +677,12 @@ def deadline_seconds_for_config(config: Optional[ModelConfig] = None) -> float:
     budget.
     """
     mode3 = config is not None and config.mode == MODE_LOCAL
-    mode_default = (MODE3_HOOK_DEADLINE_SECONDS
-                    if mode3 else DEFAULT_DEADLINE_SECONDS)
+    if mode3:
+        mode_default = MODE3_HOOK_DEADLINE_SECONDS
+    elif config is not None and config.mode == MODE_CUSTOM:
+        mode_default = MODE2_DEFAULT_DEADLINE_SECONDS
+    else:
+        mode_default = DEFAULT_DEADLINE_SECONDS
     raw = os.environ.get(ENV_DEADLINE_MS, "")
     if raw:
         try:
@@ -790,118 +833,27 @@ def parse_compact_local_selection(payload: Any,
     The schema offers one ``id`` from the ranked candidates plus the
     literal ``"none"``. ``decision=selected`` with ``id=none`` is treated
     as abstain because the 270M model emits that shape in practice.
-
-    The function accepts two wire shapes for backward compatibility with
-    existing test fixtures and older callers:
-
-    * Compact Mode 3 shape (preferred): ``{"id": "<candidate id or none>"}``
-    * Legacy two-round shape: ``{"decision": "selected|abstain|lookup",
-      "items": [...], "queries": [...]}``
     """
     if not isinstance(payload, dict):
         raise PreflightError("selection_invalid:not_an_object")
-
-    # Compact Mode 3 shape (preferred): single "id" field.
-    # Check "id" first so that payloads like {"decision": "lookup", "id": "..."}
-    # are handled as compact (where lookup is not a valid decision) rather
-    # than legacy (which requires "queries").
-    item_id = payload.get("id")
-    if isinstance(item_id, str) and item_id.strip():
-        decision = payload.get("decision")
-        if decision is not None and decision not in (
-            "selected",
-            "abstain",
-            "unresolved",
-        ):
-            raise PreflightError("selection_invalid:decision")
-        if decision == "abstain":
-            return Selection(decision="abstain")
-        if decision == "unresolved":
-            reason = payload.get("reason", "")
-            if not isinstance(reason, str):
-                reason = ""
-            return Selection(decision="unresolved", reason=reason[:200])
-        item_id = item_id.strip()
-        if item_id == "none":
-            return Selection(decision="abstain")
-        if item_id not in candidate_ids:
-            raise PreflightError("selection_invalid:id")
-        return Selection(
-            decision="selected",
-            items=[SelectionItem(id=item_id, required=True)],
-        )
-
-    # Legacy two-round shape: decision-driven payload with items/queries.
-    legacy_decision = payload.get("decision")
-    if isinstance(legacy_decision, str) and legacy_decision in (
-        "selected",
-        "abstain",
-        "lookup",
-        "unresolved",
-    ):
-        if legacy_decision == "abstain":
-            return Selection(decision="abstain")
-        if legacy_decision == "lookup":
-            raw_queries = payload.get("queries", [])
-            if not isinstance(raw_queries, list) or not raw_queries:
-                raise PreflightError("selection_invalid:lookup_without_queries")
-            queries = []
-            for query in raw_queries:
-                if not isinstance(query, str) or not query.strip():
-                    raise PreflightError("selection_invalid:query")
-                queries.append(query.strip()[:MAX_QUERY_CHARS])
-            return Selection(decision="lookup", queries=queries)
-        if legacy_decision == "unresolved":
-            reason = payload.get("reason", "")
-            if not isinstance(reason, str):
-                reason = ""
-            return Selection(decision="unresolved", reason=reason[:200])
-
-        # legacy_decision == "selected"
-        raw_items = payload.get("items", [])
-        if "items" in payload:
-            if not isinstance(raw_items, list) or not raw_items:
-                raise PreflightError("selection_invalid:selected_without_items")
-        else:
-            # No "items" and no "id" -> invalid compact selection
-            raise PreflightError("selection_invalid:id")
-        items = []
-        for raw in raw_items:
-            if not isinstance(raw, dict):
-                raise PreflightError("selection_invalid:item")
-            item_id = raw.get("id")
-            if not isinstance(item_id, str) or not item_id.strip():
-                raise PreflightError("selection_invalid:item_id")
-            required = raw.get("required", True)
-            if not isinstance(required, bool):
-                raise PreflightError("selection_invalid:item_required")
-            reason = raw.get("reason", "")
-            if not isinstance(reason, str):
-                reason = ""
-            items.append(
-                SelectionItem(
-                    id=item_id.strip(), required=required, reason=reason[:120]
-                )
-            )
-        return Selection(decision="selected", items=items)
-
-    # Compact Mode 3 shape without "id": check "decision" field alone.
     decision = payload.get("decision")
-    if decision is not None and decision not in (
-        "selected",
-        "abstain",
-        "unresolved",
-    ):
+    if decision is not None and decision not in ("selected", "abstain"):
         raise PreflightError("selection_invalid:decision")
     if decision == "abstain":
         return Selection(decision="abstain")
-    if decision == "unresolved":
-        reason = payload.get("reason", "")
-        if not isinstance(reason, str):
-            reason = ""
-        return Selection(decision="unresolved", reason=reason[:200])
-    # decision is "selected" but no "id" and no "items" -> invalid
-    raise PreflightError("selection_invalid:id")
+
+    item_id = payload.get("id")
+    if not isinstance(item_id, str) or not item_id.strip():
+        raise PreflightError("selection_invalid:id")
+    item_id = item_id.strip()
+    if item_id == "none":
+        return Selection(decision="abstain")
+    if item_id not in candidate_ids:
+        raise PreflightError("selection_invalid:id")
+    return Selection(
+        decision="selected",
+        items=[SelectionItem(id=item_id, required=True)],
+    )
 
 
 def _compact_selection_schema(candidate_ids: List[str]) -> Dict[str, Any]:
@@ -1281,7 +1233,7 @@ def render_package(items: List[ResolvedItem], revision: str,
 
 
 def resolve_api_key(config: ModelConfig, snapshot: Optional[Dict[str, Any]] = None) -> str:
-    """Mode 1 key from ui.api.json ``api_keys[config.api_key_ref]``.
+    """Mode 2 key from ui.api.json ``api_keys[config.api_key_ref]``.
 
     One key per prompt, chosen by the shared credential pool (round-robin
     across the reference's keys). Shell environment variables, keyrings,
@@ -1297,7 +1249,7 @@ def resolve_api_key(config: ModelConfig, snapshot: Optional[Dict[str, Any]] = No
 
 
 # ---------------------------------------------------------------------------
-# Mode 1 custom inference clients (stdlib HTTP, no SDK dependency, no retries)
+# Mode 2 custom inference clients (stdlib HTTP, no SDK dependency, no retries)
 # ---------------------------------------------------------------------------
 
 
@@ -1541,7 +1493,7 @@ def call_model(config: ModelConfig, system: str, user: str,
         if config.sdk == "anthropic":
             return call_anthropic_compatible(
                 config.endpoint, api_key, config.model, system, user, deadline)
-        raise PreflightError("mode1_settings_invalid:sdk")
+        raise PreflightError("mode2_settings_invalid:sdk")
     if config.mode == MODE_LOCAL:
         return call_ollama_compatible(
             config.endpoint, config.model, system, user, deadline, config)
@@ -1606,7 +1558,7 @@ def _round_two_user(prompt: str, lookups: List[Dict[str, Any]]) -> str:
 def run_custom_selection(prompt: str, config: ModelConfig,
                          deadline: Deadline, api_key: str, *,
                          snapshot: Optional[Dict[str, Any]] = None) -> Selection:
-    """Mode 1: at most two inference rounds, bounded catalog reads,
+    """Mode 2: at most two inference rounds, bounded catalog reads,
     every failure mapped to a PreflightError code."""
     # The selector gets intent, never credentials embedded in a prompt. Redact
     # before ranking/truncation so a credential cannot survive as a prefix or
@@ -1643,96 +1595,87 @@ def run_custom_selection(prompt: str, config: ModelConfig,
 def run_local_selection(prompt: str, config: ModelConfig,
                         deadline: Deadline, *,
                         snapshot: Optional[Dict[str, Any]] = None) -> Selection:
-    """Mode 3: one or two compact Ollama rounds over candidate ids.
+    """Mode 3: one compact Ollama round over the top ranked candidate ids.
 
-    Round 1: model selects from the top-ranked local candidate ids, or
-    requests a lookup with focused queries when the cards are not enough.
-    Round 2 (lookup only): re-rank with lookup results and select again.
     A CPU-only 270M model needs a short prompt and a schema-bound answer;
-    every failure still maps to a PreflightError code.
+    the full two-round catalog protocol is too slow and too ambiguous for
+    it. Every failure still maps to a PreflightError code.
     """
     # The selector gets intent, never credentials embedded in a prompt.
     redact = _api_config().redact
     prompt = redact(prompt, snapshot)[:MAX_INTENT_CHARS]
     registry = _registry()
-
-    def _call_model_with_ids(round_ids: List[str]) -> Any:
-        if deadline.expired:
-            raise PreflightError("timeout")
-        compact_config = replace(
-            config,
-            max_output_tokens=min(config.max_output_tokens,
-                                  MODE3_MAX_OUTPUT_TOKENS),
-        )
-        selection_ids = round_ids if round_ids else ["none"]
-        return call_model(
-            config, MODE3_SELECTOR_SYSTEM,
-            _compact_round_user(prompt, selection_ids), deadline, "",
-        )
-
-    # --- Round 1 ---
     candidates = registry.paged_search(prompt, limit=MODE3_MAX_CANDIDATES)
     cards = candidates.get("cards") if isinstance(candidates, dict) else None
     ids = [card["id"] for card in (cards or [])
            if isinstance(card, dict) and isinstance(card.get("id"), str)]
+    if not ids:
+        # Nothing local to offer; calling the model would only burn latency.
+        return Selection(decision="abstain", reason="no_candidates")
 
-    payload = _call_model_with_ids(ids)
     if deadline.expired:
         raise PreflightError("timeout")
-    selection = parse_compact_local_selection(payload, ids)
-
-    # --- Round 2 (lookup only) ---
-    if selection.decision == "lookup":
-        if deadline.expired:
-            raise PreflightError("timeout")
-        expanded_ids: List[str] = list(ids)
-        seen = set(expanded_ids)
-        for query in selection.queries:
-            if deadline.expired:
-                raise PreflightError("timeout")
-            lookups = registry.paged_search(query, limit=5)
-            lookup_cards = lookups.get("cards") if isinstance(lookups, dict) else None
-            for card in (lookup_cards or []):
-                if not isinstance(card, dict):
-                    continue
-                cid = card.get("id")
-                if isinstance(cid, str) and cid not in seen:
-                    expanded_ids.append(cid)
-                    seen.add(cid)
-        if not expanded_ids:
-            expanded_ids = ["none"]
-        payload = _call_model_with_ids(expanded_ids)
-        if deadline.expired:
-            raise PreflightError("timeout")
-        selection = parse_compact_local_selection(payload, expanded_ids)
-
-    return selection
+    compact_config = replace(
+        config,
+        max_output_tokens=min(config.max_output_tokens,
+                              MODE3_MAX_OUTPUT_TOKENS),
+    )
+    payload = call_ollama_compatible(
+        config.endpoint, config.model, MODE3_SELECTOR_SYSTEM,
+        _compact_round_user(prompt, ids), deadline, compact_config,
+        format_schema=_compact_selection_schema(ids),
+    )
+    if deadline.expired:
+        raise PreflightError("timeout")
+    return parse_compact_local_selection(payload, ids)
 
 
 def run_native_selection(prompt: str, config: ModelConfig,
                          deadline: Deadline, *,
                          snapshot: Optional[Dict[str, Any]] = None) -> Selection:
-    """Mode 1: Native - routes to host agent's model automatically.
+    """Mode 1: native - the host agent's own model selects.
 
-    No separate LLM call needed - the host agent (Claude Code, Codex, etc.)
-    handles capability selection using its own model.
-    Returns 'abstain' to let the host agent handle capability selection naturally.
+    AE makes no selector call of its own. preflight_context renders the
+    bounded candidate cards (the Mode 0 render) and the host model picks
+    from them inside its normal turn, so Mode 1 never injects less
+    guidance than Mode 0 and never adds network egress.
     """
-    # Native mode simply abstains - the host agent's own model handles everything
-    return Selection(decision="abstain", items=[], queries=[], reason="native mode: host agent handles selection")
+    return Selection(decision="native", items=[], queries=[],
+                     reason="native mode: host agent selects from cards")
 
 
-@dataclass
-class ProvisionResult:
-    success: bool
-    message: str
+def mode3_fast_readiness(config: ModelConfig) -> ProvisionResult:
+    """Fast Mode 3 readiness check used when mode3_auto_provision is
+    unavailable.
+
+    Runs on the prompt path, so it never installs, starts a service or
+    pulls a model (that is the detached lifecycle worker's job): one
+    loopback ``/api/tags`` read with a 0.5 s timeout decides readiness.
+    """
+    if not _valid_ollama_endpoint(config.endpoint):
+        return ProvisionResult(False, "invalid endpoint (non-loopback)")
+    try:
+        opener = urllib.request.build_opener(_NoRedirectHandler())
+        with opener.open(config.endpoint.rstrip("/") + "/api/tags",
+                         timeout=0.5) as response:
+            data = json.loads(response.read(1024 * 1024).decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001 - readiness is advisory
+        return ProvisionResult(False, f"service unavailable: {type(exc).__name__}")
+    models = data.get("models", []) if isinstance(data, dict) else []
+    names = {item.get("name", "") for item in models if isinstance(item, dict)}
+    wanted = config.model
+    if wanted in names or (":" not in wanted and f"{wanted}:latest" in names):
+        return ProvisionResult(True, f"Ollama ready with model {wanted}")
+    return ProvisionResult(False, f"model {wanted} not available")
 
 
 def provision_ollama_if_needed(config: ModelConfig) -> ProvisionResult:
-    """Auto-provision Ollama for Mode 3: install if needed, start service, pull model.
+    """Explicit Mode 3 provisioning: start the service and pull the model.
 
-    This is called before each Mode 3 selection to ensure Ollama is ready.
-    Idempotent - safe to call multiple times.
+    Blocking (a pull may take minutes), so it is for setup and the CLI,
+    never the prompt path: preflight_context uses the non-blocking
+    ``mode3_fast_readiness`` and leaves provisioning to the detached
+    lifecycle worker. Idempotent - safe to call multiple times.
     """
     import subprocess
     import shutil
@@ -1740,6 +1683,10 @@ def provision_ollama_if_needed(config: ModelConfig) -> ProvisionResult:
 
     endpoint = config.endpoint
     model = config.model
+
+    # Never start, probe or pull against a non-loopback origin.
+    if not _valid_ollama_endpoint(endpoint):
+        return ProvisionResult(False, f"Invalid endpoint (non-loopback): {endpoint}")
 
     # Check if ollama binary exists
     ollama_path = shutil.which("ollama")
@@ -1801,12 +1748,18 @@ def provision_ollama_if_needed(config: ModelConfig) -> ProvisionResult:
     return ProvisionResult(True, f"Ollama ready with model {model}")
 
 
-@dataclass
-class PreflightResult:
-    context: str
-    requested_mode: int
-    effective_mode: int
-    fallback_reason: str = ""
+def _mode3_readiness(config: ModelConfig) -> ProvisionResult:
+    """The one Mode 3 readiness seam on the prompt path (non-blocking).
+
+    Uses the enhanced provisioner (cached /api/tags check that hands a
+    missing service or model to background provisioning) when it imports,
+    otherwise the stdlib ``mode3_fast_readiness`` check.
+    """
+    if _mode3_available():
+        mode3 = _get_mode3_auto_provision()
+        return mode3['ensure_model_ready_for_preflight'](
+            config, auto_install=config.auto_install)
+    return mode3_fast_readiness(config)
 
 
 def _diagnose(message: str) -> None:
@@ -1855,11 +1808,17 @@ def preflight_context(
         # Mode 2: Custom endpoint
         # Mode 3: Local Ollama (auto-provisions)
         if config.mode == MODE_NATIVE:
+            # Mode 1: no AE selector call. The host agent's own model picks
+            # from the bounded candidate cards (the Mode 0 render), so Mode 1
+            # never injects less guidance than Mode 0 and adds no egress.
             deadline = Deadline(deadline_seconds_for_config(config))
-            # Mode 1: Native - routes to host agent's model automatically
-            # No separate selection needed - host agent handles capability selection
-            selection = run_native_selection(prompt, config, deadline, snapshot=snapshot)
-        elif config.mode == MODE_CUSTOM:
+            run_native_selection(prompt, config, deadline, snapshot=snapshot)
+            return PreflightResult(
+                context=fallback(agent, prompt),
+                requested_mode=MODE_NATIVE,
+                effective_mode=MODE_NATIVE,
+            )
+        if config.mode == MODE_CUSTOM:
             deadline = Deadline(deadline_seconds_for_config(config))
             # Mode 2: Custom endpoint
             api_key = resolve_api_key(config, snapshot)
@@ -1873,19 +1832,10 @@ def preflight_context(
             # Ensure worker is running for background provisioning
             _ensure_lifecycle_worker(config)
 
-            if _mode3_available():
-                mode3 = _get_mode3_auto_provision()
-                provision_result = mode3['ensure_model_ready_for_preflight'](
-                    config,
-                    auto_install=config.auto_install
-                )
-                if not provision_result.success:
-                    raise PreflightError("ollama_provision_failed", provision_result.message)
-            else:
-                # Fallback to original provisioning
-                provision_result = provision_ollama_if_needed(config)
-                if not provision_result.success:
-                    raise PreflightError("ollama_provision_failed", provision_result.message)
+            provision_result = _mode3_readiness(config)
+            if not provision_result.success:
+                raise PreflightError("ollama_provision_failed",
+                                     provision_result.message)
 
             deadline = Deadline(deadline_seconds_for_config(config))
             selection = run_local_selection(prompt, config, deadline, snapshot=snapshot)
@@ -2015,23 +1965,27 @@ def status_report() -> Dict[str, Any]:
         report["max_output_tokens"] = config.max_output_tokens
         report["auto_install"] = config.auto_install if hasattr(config, 'auto_install') else False
 
-        # Add enhanced monitoring status if available
-        if _mode3_available():
-            mode3 = _get_mode3_auto_provision()
+        # Live readiness (one loopback /api/tags read, 0.5 s): in-process
+        # monitor state is empty in a fresh doctor/status process.
+        readiness = mode3_fast_readiness(config)
+        report["ready"] = readiness.success
+        report["readiness"] = readiness.message
+        try:
+            state = _get_mode3_lifecycle().get("read_state", lambda: {})()
+        except Exception:  # noqa: BLE001 - status is advisory
+            state = {}
+        pid = state.get("worker_pid") if isinstance(state, dict) else None
+        alive = False
+        if isinstance(pid, int) and pid > 0:
             try:
-                monitor_status = mode3['get_model_status'](config)
-                report["monitor"] = {
-                    "active": monitor_status.get("monitor_active", False),
-                    "ollama_installed": monitor_status.get("ollama_installed", False),
-                    "service_running": monitor_status.get("service_running", False),
-                    "model_available": monitor_status.get("model_available", False),
-                    "last_check": monitor_status.get("last_check"),
-                    "last_success": monitor_status.get("last_success"),
-                    "consecutive_failures": monitor_status.get("consecutive_failures", 0),
-                    "last_error": monitor_status.get("last_error"),
-                }
-            except Exception:
-                report["monitor"] = {"active": False, "error": "status_unavailable"}
+                os.kill(pid, 0)
+                alive = True
+            except OSError:
+                alive = False
+        report["lifecycle_worker"] = {
+            "running": alive,
+            "model_loaded": bool(isinstance(state, dict) and state.get("ae_loaded")),
+        }
     return report
 
 
@@ -2046,13 +2000,38 @@ if __name__ == "__main__":  # pragma: no cover - subprocess and manual inspectio
     parser.add_argument("agent", choices=["claude-code", "codex", "opencode",
                                           "hermes"])
     parser.add_argument("prompt")
-    parser.add_argument("--mode", type=int, choices=[0, 1, 3], default=None,
-                        help="Override preflight mode (0=disabled, 1=custom, 3=local Ollama)")
+    parser.add_argument("--mode", type=int, choices=list(VALID_MODES), default=None,
+                        help="Override the configured mode for this run "
+                             "(0=disabled, 1=native, 2=custom endpoint, "
+                             "3=local Ollama); other settings still come "
+                             "from ui.api.json")
+    parser.add_argument("--status", action="store_true",
+                        help="Print the redacted configuration status and exit")
     args = parser.parse_args()
-    result = preflight_context(
-        args.agent, args.prompt, {},
-        fallback=lambda a, p: "(mode 0 fallback not wired in manual mode)",
-    )
+    if args.status:
+        print(json.dumps(status_report(), indent=2))
+        raise SystemExit(0)
+    if args.mode is not None:
+        _real_snapshot = _read_model_snapshot
+
+        def _read_model_snapshot():  # noqa: F811 - manual CLI override only
+            _, snapshot = _real_snapshot()
+            document = dict(snapshot)
+            section = document.get("preflight")
+            document["preflight"] = {**(section if isinstance(section, dict) else {}),
+                                     "mode": args.mode}
+            return load_model_config(document), snapshot
+
+    def _manual_fallback(agent: str, prompt: str) -> str:
+        sys.path.insert(0, str(SCRIPT_DIR))
+        try:
+            from runtime import skill_context
+            return skill_context(agent, prompt)
+        except Exception as exc:  # noqa: BLE001 - manual inspection only
+            return f"(mode 0 cards unavailable: {type(exc).__name__})"
+
+    result = preflight_context(args.agent, args.prompt, {},
+                               fallback=_manual_fallback)
     print(json.dumps({
         "context": result.context,
         "requested_mode": result.requested_mode,

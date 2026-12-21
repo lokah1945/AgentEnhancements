@@ -44,6 +44,9 @@ class TaskObserverTestCase(unittest.TestCase):
         self.env = {
             "AGENT_MEMORY_ROOT": str(self.memory),
             "AGENT_SKILLS_DIR": str(UI_DIR / "skills"),
+            # Never read the developer's private ui.api.json: a live
+            # preflight mode would add hook diagnostics to stderr.
+            "AGENT_ENHANCEMENTS_API_FILE": str(self.root / "ui.api.json"),
         }
 
     def tearDown(self):

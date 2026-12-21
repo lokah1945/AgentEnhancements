@@ -1,11 +1,44 @@
 ---
 title: Changelog
-version: 1.9
-last_updated: 2026-11-23
+version: 1.10
+last_updated: 2026-12-21
 audience: all
 ---
 
 ## Changelog
+
+## 2026-12-21 — Adaptive preflight Modes 0-3 production hardening
+
+Verified live on this host: Mode 0 and Mode 1 render the discovery cards,
+Mode 2 selects through OpenRouter (`openai/gpt-4o-mini`, ~4-5 s) and Mode 3
+selects through local Ollama (`functiongemma:270m`, ~2-4 s warm); `doctor`
+passes 7/7 native targets.
+
+- Security: Mode 2 settings are validated when loaded again (HTTPS origin
+  without credentials or fragment, SDK, model, key reference); an invalid
+  origin now runs Mode 0 instead of receiving the bearer key over plain
+  HTTP. Mode 3 accepts only `provider: ollama` and a loopback endpoint; one
+  canonical loopback validator (port range, no query, IPv4-mapped loopback)
+  replaces three drifted copies. Production code no longer branches on
+  `unittest.mock`.
+- Mode 1 renders the Mode 0 candidate cards for the host model instead of an
+  empty context. Mode 2 defaults to a 6 s deadline (2 s never fit a remote
+  schema-bound selector). Mode 3 is single-round and schema-bound again
+  (enum of the six candidates plus `none`, `num_predict` <= 24); the prompt
+  path never blocks on install/start/pull, and a config change no longer
+  spawns a worker that immediately exits.
+- `adaptive_preflight.py --status` reports live Ollama readiness and the
+  lifecycle worker; `--mode 0|1|2|3` overrides the mode for one run;
+  `doctor` shows readiness.
+- Tests: the six Mode 3 pytest suites (previously never run, 10 failing) run
+  from `tests/run-tests.py` with a hash-locked `requirements-dev.txt`;
+  `conftest.py` keeps them hermetic. The suite no longer reads a developer's
+  private `ui.api.json`. New `test_preflight_config_hardening.py` replaces 54
+  one-off root probe scripts.
+- Hygiene: root audit reports and the unrelated `wrappers-go` patches moved
+  to `docs/audit/archive/2026-12/`; generated host config snapshots and the
+  dead `ollama_provider.py` removed; `neo4j-mcp` uses `NEO4J_USERNAME` /
+  `NEO4J_DATABASE` consistently; markdownlint is clean.
 
 ## 2026-11-23 — End-to-end audit, branch consolidation and enterprise gates
 

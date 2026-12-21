@@ -267,15 +267,16 @@ class ModelConfigTests(PreflightTestCase):
         self._check('{"mode": 3, "endpoint": "http://127.0.0.1:11434", "model": "functiongemma:270m"}', 3)
 
     def test_mode_must_be_exact_integer(self):
-        # Integer 2 is now valid (custom endpoint), only truly invalid values fail
         for bad in ("true", '"0"', "2.0", "-1", "null", "4"):
             self._check(f'{{"mode": {bad}}}', 0,
                         "mode_not_0_1_2_or_3")
-        # Valid modes: 0, 1, 2, 3
+        # Valid modes: 0, 1, 2, 3 (Mode 2 still needs its settings)
         self._check('{"mode": 0}', 0)
         self._check('{"mode": 1}', 1)
-        self._check('{"mode": 2}', 2)  # custom endpoint - will need config
+        self._check('{"mode": 2}', 0, "mode2_settings_invalid:endpoint")
         self._check('{"mode": 3, "provider": "ollama", "endpoint": "http://127.0.0.1:11434", "model": "functiongemma:270m"}', 3)
+        # Mode 3 needs nothing beyond the mode: loopback defaults apply.
+        self._check('{"mode": 3}', 3)
 
     def test_mode1_custom_field_validation(self):
         # Mode 1 (native) requires no fields - should succeed
@@ -299,55 +300,66 @@ class ModelConfigTests(PreflightTestCase):
         self.assertEqual((config.mode, config.diagnosis), (0, ""))
 
     def test_mode2_key_reference_validation(self):
-        # Only mode is validated at config load; api_key_ref type check deferred to runtime
         base = ('{"mode": 2, "endpoint": "https://h.example", "sdk": "openai", '
                 '"model": "x", "api_key_ref": %s}')
-        # api_key_ref type check deferred to runtime
-        self._check(base % '123', 2)
         self._check(base % '"CUSTOM_SELECTOR_KEY"', 2)
+        for bad in ('123', '""', '"lower_case"', '"HAS SPACE"'):
+            self._check(base % bad, 0, "mode2_settings_invalid:api_key_ref")
 
     def test_mode2_custom_field_validation(self):
-        # With new simplified validation, only mode is validated at config load
-        # All other field validation deferred to runtime
-        self._check('{"mode": 2}', 2)
+        # Mode 2 fails closed at load: a key may only ever be sent to a
+        # validated HTTPS origin (CONTRACT 8.5).
         self._check('{"mode": 2, "endpoint": "https://h.example", "sdk": "openai", "model": "x", "api_key_ref": "TEST"}', 2)
-        self._check('{"mode": 2, "endpoint": "http://h.example", "sdk": "openai", "model": "x", "api_key_ref": "TEST"}', 2)
-        self._check('{"mode": 2, "endpoint": "ftp://h.example", "sdk": "openai", "model": "x", "api_key_ref": "TEST"}', 2)
-        self._check('{"mode": 2, "endpoint": "https://user:pw@h.example", "sdk": "openai", "model": "x", "api_key_ref": "TEST"}', 2)
-        # All type checks deferred to runtime - all valid at config load
-        self._check('{"mode": 2, "endpoint": 123}', 2)
-        self._check('{"mode": 2, "sdk": 123}', 2)
-        self._check('{"mode": 2, "model": 123}', 2)
-        self._check('{"mode": 2, "api_key_ref": 123}', 2)
+        self._check('{"mode": 2, "endpoint": "https://h.example", "sdk": "anthropic", "model": "x"}', 2)
+        for endpoint in ('"http://h.example"', '"ftp://h.example"',
+                         '"https://user:pw@h.example"', '"https://h.example/#frag"',
+                         '"https://"', '123', '""'):
+            self._check('{"mode": 2, "endpoint": %s, "sdk": "openai", '
+                        '"model": "x", "api_key_ref": "TEST"}' % endpoint,
+                        0, "mode2_settings_invalid:endpoint")
+        self._check('{"mode": 2, "endpoint": "https://h.example", "sdk": "grpc", "model": "x"}',
+                    0, "mode2_settings_invalid:sdk")
+        self._check('{"mode": 2, "endpoint": "https://h.example", "sdk": 123, "model": "x"}',
+                    0, "mode2_settings_invalid:sdk")
+        for model in ('123', '""', '"   "'):
+            self._check('{"mode": 2, "endpoint": "https://h.example", "sdk": "openai", "model": %s}' % model,
+                        0, "mode2_settings_invalid:model")
 
     def test_mode3_custom_field_validation(self):
-        # Mode 3 only validates mode at config load; all other validation deferred to runtime
+        # Device: cpu/gpu/auto kept; anything else normalises to cpu.
         base = ('{"mode": 3, "provider": "ollama", "endpoint": "http://127.0.0.1:11434", '
                 '"model": "functiongemma:270m", "device": %s, "context_length": 1024, "max_output_tokens": 256}')
-        self._check(base % '"cpu"', 3)
-        self._check(base % '"gpu"', 3)
-        self._check(base % '"auto"', 3)
-        self._check(base % '123', 3)  # type check deferred to runtime
+        for device in ('"cpu"', '"gpu"', '"auto"', '123', '"cuda"'):
+            self._check(base % device, 3)
+        self.assertEqual(self.module.load_model_config().device, "cpu")
 
-        # context_length validation - only type check at config load
+        # Numeric fields: non-integers use the default, integers clamp.
         base2 = ('{"mode": 3, "provider": "ollama", "endpoint": "http://127.0.0.1:11434", '
-                 '"model": "functiongemma:270m", "device": "cpu", "context_length": %s, "max_output_tokens": 256}')
-        self._check(base2 % '1024', 3)
-        self._check(base2 % '"invalid"', 3)  # type check deferred to runtime
+                 '"model": "functiongemma:270m", "device": "cpu", "context_length": %s, "max_output_tokens": %s}')
+        for ctx, out, want in (("1024", "256", (1024, 256)),
+                               ('"invalid"', '"invalid"', (1024, 32)),
+                               ("1", "1", (256, 32)),
+                               ("999999", "999999", (32768, 8192)),
+                               ("true", "false", (1024, 32))):
+            self._check(base2 % (ctx, out), 3)
+            config = self.module.load_model_config()
+            self.assertEqual((config.context_length, config.max_output_tokens), want)
 
-        # max_output_tokens validation - only type check at config load
-        base3 = ('{"mode": 3, "provider": "ollama", "endpoint": "http://127.0.0.1:11434", '
-                 '"model": "functiongemma:270m", "device": "cpu", "context_length": 1024, "max_output_tokens": %s}')
-        self._check(base3 % '256', 3)
-        self._check(base3 % '"invalid"', 3)  # type check deferred to runtime
+        # Endpoint and provider fail closed: loopback Ollama only.
+        for endpoint in ('123', '"https://evil.com"', '"http://192.168.1.10:11434"',
+                         '"http://user:pw@127.0.0.1:11434"', '"not-a-url"'):
+            self._check('{"mode": 3, "endpoint": %s, "model": "x"}' % endpoint,
+                        0, "mode3_settings_invalid:endpoint")
+        self._check('{"mode": 3, "provider": "vllm"}', 0,
+                    "mode3_settings_invalid:provider")
 
-        # endpoint validation - only type check at config load
-        self._check('{"mode": 3, "endpoint": 123, "model": "x"}', 3)
-        self._check('{"mode": 3, "endpoint": "https://evil.com", "model": "x"}', 3)
-
-        # model required - type check at config load
+        # Model and endpoint default when omitted; a non-string model fails.
         self._check('{"mode": 3, "endpoint": "http://127.0.0.1:11434"}', 3)
-        self._check('{"mode": 3, "endpoint": "http://127.0.0.1:11434", "model": 123}', 3)
+        self.assertEqual(self.module.load_model_config().model, "functiongemma:270m")
+        self._check('{"mode": 3, "model": "custom:1b"}', 3)
+        self.assertEqual(self.module.load_model_config().endpoint, "http://127.0.0.1:11434")
+        self._check('{"mode": 3, "endpoint": "http://127.0.0.1:11434", "model": 123}',
+                    0, "mode3_settings_invalid:model")
 
     def test_mode_0_ignores_custom_fields(self):
         # Mode 0 ignores custom fields

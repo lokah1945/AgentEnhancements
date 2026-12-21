@@ -1,7 +1,7 @@
 {
   "version": "1.0",
   "description": "Unified capability registry: skills, plugins, MCP servers and built-in capabilities in one index.",
-  "generated_at": "2026-11-24T17:11:59.761996+00:00",
+  "generated_at": "2026-12-21T13:18:06.066876+00:00",
   "stats": {
     "total": 3467,
     "by_type": {
@@ -55810,10 +55810,12 @@
       "command": "npx -y neo4j-mcp-server",
       "env_required": [
         "NEO4J_URI",
-        "NEO4J_USER",
+        "NEO4J_USERNAME",
         "NEO4J_PASSWORD"
       ],
-      "env_optional": [],
+      "env_optional": [
+        "NEO4J_DATABASE"
+      ],
       "for_plugins": [
         "graphify"
       ],

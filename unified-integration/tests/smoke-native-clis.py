@@ -8,7 +8,7 @@ The test creates temporary config/data and checks automatic task + summary notes
 """
 
 import argparse
-import json, os, subprocess, sys, tempfile, threading, time, sqlite3, shutil
+import json, os, re, subprocess, sys, tempfile, threading, time, sqlite3, shutil
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
@@ -18,6 +18,44 @@ tool_catalogs = {}
 health_outputs = {}
 exercise_tools = False
 api_config_path = None
+
+
+
+FIXTURE_PROMPT = "security audit fixture; respond briefly"
+
+
+def pinned_codex_memory(started_utc):
+    """Codex fixture notes written by the user's trusted, path-pinned hooks.
+
+    Codex runs here with the user's own CODEX_HOME: a fresh one would need
+    an interactive /hooks trust review, which setup never bypasses. Those
+    trusted hooks pin AGENT_MEMORY_ROOT to the checkout store, so this
+    fixture's Codex notes land there. Return them and delete exactly those
+    fixture sessions, leaving every real note untouched.
+    """
+    codex_home = Path(os.environ.get("CODEX_HOME", "~/.codex")).expanduser()
+    try:
+        hooks = (codex_home / "hooks.json").read_text()
+    except OSError:
+        return []
+    roots = set(re.findall(r"AGENT_MEMORY_ROOT=(\S+)", hooks))
+    found = []
+    for root in roots:
+        db = Path(root) / "memory.db"
+        if not db.is_file():
+            continue
+        with sqlite3.connect(db) as conn:
+            sessions = [key.rsplit(":", 1)[0] for (key,) in conn.execute(
+                "SELECT key FROM memories WHERE agent='codex' AND key LIKE "
+                "'session:%:task' AND value=? AND created_at>=?",
+                (FIXTURE_PROMPT, started_utc))]
+            for session in sessions:
+                found += conn.execute(
+                    "SELECT agent, value FROM memories WHERE agent='codex' "
+                    "AND key LIKE ?", (session + ":%",)).fetchall()
+                conn.execute("DELETE FROM memories WHERE agent='codex' AND key LIKE ?",
+                             (session + ":%",))
+    return found
 
 
 def write_fixture_log(log_dir, name, data):
@@ -140,6 +178,15 @@ class Mock(BaseHTTPRequestHandler):
                 )
 
         visit(doc.get("tools", []))
+        # Claude Code >= 2.1.3xx defers MCP tools behind ToolSearch: the
+        # request lists their exact names (mcp__<server>__<tool>) in message
+        # text and loads schemas on demand. A deferred listing is still
+        # automatic discovery, and the empty-key exposure check below applies
+        # to it unchanged.
+        for deferred in re.findall(
+                r"mcp__agent-enhancements__([A-Za-z0-9_]+)", json.dumps(doc)):
+            if "embeddings" in deferred or "vision" in deferred:
+                declared.append(f"mcp__agent-enhancements__{deferred}")
         if declared:
             tools_seen.setdefault(self.path, set()).update(declared)
         if "count_tokens" in self.path:
@@ -546,6 +593,7 @@ def main() -> None:
             log_dirs.append(Path(tempfile.mkdtemp(prefix="ae-native-smoke-logs-")))
         return log_dirs[0]
 
+    started_utc = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
     try:
         (root / "project").mkdir()
         env = dict(os.environ)
@@ -588,7 +636,7 @@ def main() -> None:
         claude = [
             "claude",
             "-p",
-            "security audit fixture; respond briefly",
+            FIXTURE_PROMPT,
             "--output-format",
             "json",
             "--model",
@@ -807,6 +855,12 @@ def main() -> None:
                     )
         with sqlite3.connect(root / "memory/memory.db") as conn:
             rows = conn.execute("SELECT agent, value FROM memories").fetchall()
+            if any(name == "codex" for name, _ in results):
+                pinned = pinned_codex_memory(started_utc)
+                if pinned:
+                    print("Codex notes found in its trusted hooks' pinned store "
+                          f"({len(pinned)} rows, fixture rows removed)")
+                rows += pinned
             for name, success in results:
                 assert success, f"{name}: the localhost fixture did not complete"
                 if not any(

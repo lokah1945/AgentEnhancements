@@ -146,6 +146,23 @@ uv pip compile --universal --python-version 3.11 --generate-hashes \
   unified-integration/requirements.in
 ```
 
+Test-only dependencies (pytest for the Mode 3 suites) live in
+`requirements-dev.in` and the hash-locked `requirements-dev.txt`, which
+setup never installs. Regenerate it after the runtime lock, constrained by
+it, and install it into the runtime with `--require-hashes`:
+
+```bash
+uv pip compile --universal --python-version 3.11 --generate-hashes \
+  --only-binary :all: --no-header --no-annotate \
+  -c unified-integration/requirements.txt \
+  --output-file unified-integration/requirements-dev.txt \
+  unified-integration/requirements-dev.in
+```
+
+Restore the three-line comment header at the top of the generated file. CI
+sets `AE_REQUIRE_PYTEST=1`, so `tests/run-tests.py` fails instead of
+skipping the pytest suites when pytest is missing.
+
 Run `bash unified-integration/setup.sh` to prepare the locked runtime and
 refresh native bridges, then run `setup-mcp.sh --check`. A reused runtime
 can start without package registry access. Fresh preparation needs the

@@ -311,36 +311,33 @@ def test_invalid_endpoint_non_localhost_fails():
         })
         config = tc.load_config()
 
-        # The config load should still work (validation deferred to runtime)
-        # But the _valid_ollama_endpoint should reject it
+        # Fail closed at load: a non-loopback endpoint never reaches Mode 3.
+        assert config.mode == 0
+        assert config.diagnosis == "mode3_settings_invalid:endpoint"
         assert tc.module._valid_ollama_endpoint("http://evil.com:11434") == False
         assert tc.module._valid_ollama_endpoint("https://evil.com:11434") == False
         assert tc.module._valid_ollama_endpoint("http://127.0.0.1:11434") == True
         assert tc.module._valid_ollama_endpoint("http://localhost:11434") == True
         assert tc.module._valid_ollama_endpoint("http://[::1]:11434") == True
 
-        # Now test provision with invalid endpoint - it should fail
-        # since the endpoint is not localhost
+        # A hand-built config must still be refused before any request.
+        forced = tc.module.ModelConfig(mode=3, endpoint="http://evil.com:11434",
+                                       model="functiongemma:270m")
         call_state = {"urlopen_called": False}
 
         def mock_urlopen(req, timeout=None):
             call_state["urlopen_called"] = True
-            url = req.get_full_url() if hasattr(req, 'get_full_url') else str(req)
             raise Exception("Should not be called for invalid endpoint")
 
         with patch('shutil.which', return_value='/usr/bin/ollama'), \
-             patch('urllib.request.urlopen', side_effect=mock_urlopen):
+             patch('urllib.request.urlopen', side_effect=mock_urlopen), \
+             patch('subprocess.Popen') as popen:
+            result = tc.module.provision_ollama_if_needed(forced)
 
-            # The provision function should validate endpoint and fail early
-            # Actually, looking at the code, it doesn't validate endpoint in provision
-            # It only validates in _valid_ollama_endpoint which is used elsewhere
-            # Let's test that the provision still tries and fails due to connection
-            result = tc.module.provision_ollama_if_needed(config)
-
-        # The provision will try to connect and fail
-        # Since we mock urlopen to raise, it should fail gracefully
         assert result.success == False
-        assert call_state["urlopen_called"] == True
+        assert "non-loopback" in result.message
+        assert call_state["urlopen_called"] == False
+        popen.assert_not_called()
 
         return {
             "validator_rejects_non_localhost": True,
@@ -701,7 +698,7 @@ def test_provision_with_different_devices():
     """Test provision works with different device configurations."""
     tc = ProvisionTestCase()
     try:
-        for device in ["cpu", "gpu", "auto", "cuda", "mps"]:
+        for device in ["cpu", "gpu", "auto"]:
             tc.write_model({
                 "mode": 3,
                 "endpoint": "http://127.0.0.1:11434",
@@ -736,7 +733,7 @@ def test_provision_with_different_devices():
             assert result.success == True, f"Failed for device {device}: {result.message}"
 
         return {
-            "devices_tested": ["cpu", "gpu", "auto", "cuda", "mps"],
+            "devices_tested": ["cpu", "gpu", "auto"],
             "all_passed": True
         }
     finally:

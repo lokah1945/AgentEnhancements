@@ -371,6 +371,46 @@ def test_ensure_worker_does_not_spawn_twice(tmp_path, monkeypatch):
     assert len(popen_calls) == 1  # Still only one call
 
 
+def test_ensure_worker_config_change_requests_shutdown_without_respawn(tmp_path, monkeypatch):
+    """A model swap asks the live worker to exit and never spawns a second
+    worker while the old one still owns the worker lock."""
+    import subprocess
+    import mode3_lifecycle
+    from mode3_lifecycle import ensure_worker, read_state, write_state
+    state_dir = tmp_path / 'runtime'
+    popen_calls = []
+
+    class MockProc:
+        pid = 12345
+        def poll(self):
+            return None
+
+    def mock_popen(*args, **kwargs):
+        popen_calls.append(args)
+        return MockProc()
+
+    monkeypatch.setattr(subprocess, 'Popen', mock_popen)
+    monkeypatch.setattr(mode3_lifecycle, '_is_pid_alive', lambda pid: pid == 12345)
+    write_state({"mode": 3, "model": "old-model",
+                 "endpoint": "http://127.0.0.1:11434"}, state_dir)
+
+    class Old:
+        endpoint = "http://127.0.0.1:11434"
+        model = "old-model"
+        idle_threshold = 15
+        max_deadline_ms = 30000
+
+    class New(Old):
+        model = "new-model"
+
+    assert ensure_worker(Old(), state_dir) is True
+    assert ensure_worker(New(), state_dir) is False
+    assert len(popen_calls) == 1
+    state = read_state(state_dir)
+    assert state["shutdown_requested"] is True
+    assert state["worker_pid"] == 12345
+
+
 # ===== Task 3: Hook integration tests =====
 
 # These tests verify that preflight_context correctly integrates with the lifecycle module.
@@ -411,18 +451,19 @@ def test_preflight_context_mode3_ready_model(monkeypatch, tmp_path):
 
     monkeypatch.setattr(mp, 'check_model_availability', mock_check)
 
-    # Mock the Ollama HTTP call for selection
-    import urllib.request
-    original_urlopen = urllib.request.urlopen
+    # Hermetic selector: fixed candidates and a scripted compact answer.
+    class _Registry:
+        def paged_search(self, prompt, limit=8):
+            return {"cards": [{"id": "skill:pdf"}]}
 
-    def mock_urlopen(req, timeout=None):
-        class FakeResp:
-            def read(self): return b'{"id": "skill:pdf"}'
-            def __enter__(self): return self
-            def __exit__(self, *a): pass
-        return FakeResp()
-
-    monkeypatch.setattr(urllib.request, 'urlopen', mock_urlopen)
+    monkeypatch.setattr(ap, '_registry', lambda: _Registry())
+    monkeypatch.setattr(ap, 'registry_revision', lambda: 'rev')
+    monkeypatch.setattr(ap, 'call_ollama_compatible',
+                        lambda *a, **k: {"id": "skill:pdf"})
+    monkeypatch.setattr(ap, 'build_package',
+                        lambda selection, **kw: ([object()], []))
+    monkeypatch.setattr(ap, 'render_package',
+                        lambda items, revision: 'MODE3-CONTEXT')
 
     # Call preflight_context
     result = ap.preflight_context('opencode', 'extract text from PDF', {}, lambda a,p: '[MODE0]')
@@ -430,8 +471,10 @@ def test_preflight_context_mode3_ready_model(monkeypatch, tmp_path):
     assert result.requested_mode == 3
     assert result.effective_mode == 3
     assert result.fallback_reason == ''
+    assert result.context == 'MODE3-CONTEXT'
 
 
+@pytest.mark.real_lifecycle_worker
 def test_preflight_context_mode3_missing_model_fallback(monkeypatch, tmp_path):
     """Mode 3 with missing model yields fallback to Mode 0 and calls ensure_worker."""
     import adaptive_preflight as ap
@@ -560,7 +603,8 @@ def test_preflight_context_mode2_unchanged(monkeypatch, tmp_path):
 
 
 def test_preflight_context_mode1_abstains_without_mode3_work(monkeypatch, tmp_path):
-    """Mode 1 abstains as before and never provisions or unloads."""
+    """Mode 1 renders the candidate cards for the host model and never
+    provisions or unloads."""
     import adaptive_preflight as ap
     monkeypatch.setenv('AGENT_ENHANCEMENTS_API_FILE', str(tmp_path / 'ui.api.json'))
     (tmp_path / 'ui.api.json').write_text(json.dumps({
@@ -581,7 +625,8 @@ def test_preflight_context_mode1_abstains_without_mode3_work(monkeypatch, tmp_pa
 
     assert result.requested_mode == 1
     assert result.effective_mode == 1
-    assert result.context == ''
+    assert result.context == '[MODE0]'
+    assert result.fallback_reason == ''
     assert calls == ['notify']
 
 

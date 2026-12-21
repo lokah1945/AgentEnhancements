@@ -599,8 +599,9 @@ how to discover skills, memory and compression on demand:
   - **Default:** `<checkout>/ui.api.json`
 
 - **Variable:** `AE_PREFLIGHT_DEADLINE_MS`
-  - **Purpose:** Adaptive preflight phase deadline
-  - **Default:** `2000`
+  - **Purpose:** Adaptive preflight phase deadline (overrides the mode
+    default; Mode 3 is capped at 7200)
+  - **Default:** unset (Mode 2: `6000`, Mode 3: `7200`)
 
 ### Runtime Hooks (merged into each agent's native config)
 
@@ -632,6 +633,7 @@ Hooks save with `memory_type="session_context"` — no corrupt entries.
 `UserPromptSubmit` can delegate capability selection to an isolated selector
 model before the main agent's first inference. Off by default; configured in
 the `preflight` section of the private `ui.api.json` with:
+
 - mode 0 (off; default discovery cards)
 - mode 1 (native - uses host agent's own model automatically)
 - mode 2 (custom OpenAI- or Anthropic-compatible endpoint)

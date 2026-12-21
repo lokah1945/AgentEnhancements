@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.11, Ollama HTTP API (`/api/chat`, structured outputs), unittest/pytest, existing AE registry.
 
-**Spec:** `MODE3_OLLAMA_LIVE_TEST_REPORT_2026-12-03.md` (measured findings), `docs/ADAPTIVE_PREFLIGHT.md` (contract).
+**Spec:** `docs/audit/archive/2026-12/MODE3_OLLAMA_LIVE_TEST_REPORT_2026-12-03.md` (measured findings), `docs/ADAPTIVE_PREFLIGHT.md` (contract).
 
 ## Global Constraints
 

@@ -1,8 +1,8 @@
 # AgentEnhancements Development Contract
 
 **Project**: AgentEnhancements  
-**Version**: 2.4\
-**Effective Date**: 2026-11-20\
+**Version**: 2.5\
+**Effective Date**: 2026-12-21\
 **Status**: BINDING - All agents MUST comply
 
 ---
@@ -432,6 +432,13 @@ unified-integration/
 
 ## 10. Change Log
 
+- **Version:** 2.5
+  - **Date:** 2026-12-21
+  - **Author:** Claude Code (Opus 5.5)
+  - **Changes:** §8.5 lists all four preflight modes, states that Mode 1
+    renders the Mode 0 cards for the host model, and pins load-time,
+    fail-closed validation of Mode 2 and Mode 3 settings.
+
 - **Version:** 2.4
   - **Date:** 2026-11-20
   - **Author:** Claude Code, session 19d3065f-e968-406c-84e3-86a49942413d
@@ -561,12 +568,18 @@ by `unified-integration/scripts/adaptive_preflight.py` and tested by
 - **Aspect:** Configuration
   - **Contract:** The `preflight` section of the ignored checkout-root
     `ui.api.json` (schema version 2, the single AE-managed configuration
-    file). `mode` is the exact integer 0, 1 or 2; anything else (bool,
-    numeric string, float) runs Mode 0 with a stderr diagnosis; malformed
-    JSON, duplicate fields or a non-object section invalidate the whole file
-    (fail closed). Mode 2 additionally requires a HTTPS `endpoint`, `sdk` ∈
-    {openai, anthropic}, a non-empty `model` and a valid `api_key_ref`; on
-    Modes 0/1 those fields are ignored. A legacy
+    file). `mode` is the exact integer 0 (off), 1 (native: the host model
+    selects from the Mode 0 cards, no AE selector call), 2 (custom endpoint)
+    or 3 (local Ollama); anything else (bool, numeric string, float) runs
+    Mode 0 with a stderr diagnosis; malformed JSON, duplicate fields or a
+    non-object section invalidate the whole file (fail closed). Mode 2
+    additionally requires a HTTPS `endpoint` without credentials or
+    fragment, `sdk` ∈ {openai, anthropic}, a non-empty `model` and a valid
+    `api_key_ref`, validated when the configuration loads
+    (`mode2_settings_invalid:<field>` → Mode 0, so a key never reaches an
+    unvalidated origin). Mode 3 accepts only `provider` `ollama` and a
+    loopback `endpoint` (`mode3_settings_invalid:<field>` → Mode 0). On
+    other modes those fields are ignored. A legacy
     `.agentenhancements/config/model.json` is never read at runtime;
     `api_config.py migrate` imports it once.
 

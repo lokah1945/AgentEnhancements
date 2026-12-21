@@ -185,7 +185,7 @@ def preflight_report() -> dict:
 
     No model API is called and no secret is read: the report shows the
     requested/effective mode, the diagnosis code when the ui.api.json
-    "preflight" section was rejected, and - for custom Mode 1 - whether a key resolved, never the key.
+    "preflight" section was rejected, and - for custom Mode 2 - whether a key resolved, never the key.
     """
     try:
         spec = importlib.util.spec_from_file_location(
@@ -242,6 +242,10 @@ def main() -> int:
         note = preflight.get("diagnosis", "")
         if preflight.get("api_key_present") is False:
             note = (note + "; api key missing").strip("; ")
+        if "ready" in preflight:
+            state = "ready" if preflight["ready"] else (
+                "not ready: " + str(preflight.get("readiness", ""))[:80])
+            note = (note + "; " + state).strip("; ")
         suffix = f" ({note})" if note else ""
         print(f"Adaptive preflight: mode {mode}{suffix} [advisory]")
     return 0 if report["targets"] and not report["failed"] else 1

@@ -384,7 +384,7 @@ def test_preflight_context_mode3_fallback_on_provision_fail():
         config = tc.module.load_model_config()
 
         # Mock provisioning to fail
-        with patch.object(tc.module, 'provision_ollama_if_needed',
+        with patch.object(tc.module, '_mode3_readiness',
                           return_value=tc.module.ProvisionResult(False, "Ollama not available")):
             result = tc.module.preflight_context(
                 "codex", "test prompt", {},
@@ -410,7 +410,7 @@ def test_preflight_context_mode3_abstain():
             "model": "functiongemma:270m"
         })
 
-        with patch.object(tc.module, 'provision_ollama_if_needed',
+        with patch.object(tc.module, '_mode3_readiness',
                           return_value=tc.module.ProvisionResult(True, "OK")):
             result = tc.module.preflight_context(
                 "codex", "test prompt", {},
@@ -437,7 +437,7 @@ def test_preflight_context_mode3_selected():
             "model": "functiongemma:270m"
         })
 
-        with patch.object(tc.module, 'provision_ollama_if_needed',
+        with patch.object(tc.module, '_mode3_readiness',
                           return_value=tc.module.ProvisionResult(True, "OK")):
             result = tc.module.preflight_context(
                 "codex", "optimize slow query", {},
@@ -463,7 +463,7 @@ def test_preflight_context_mode3_unresolved_fallback():
             "model": "functiongemma:270m"
         })
 
-        with patch.object(tc.module, 'provision_ollama_if_needed',
+        with patch.object(tc.module, '_mode3_readiness',
                           return_value=tc.module.ProvisionResult(True, "OK")):
             result = tc.module.preflight_context(
                 "codex", "optimize slow query", {},

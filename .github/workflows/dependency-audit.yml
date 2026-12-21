@@ -15,6 +15,7 @@ on:
     paths:
       - 'unified-integration/requirements*.txt'
       - 'unified-integration/requirements.in'
+      - 'unified-integration/requirements-dev.in'
       - 'mcp-servers/agent_browser/package*.json'
       - 'ECC/package-lock.json'
       - 'headroom/Cargo.lock'
@@ -24,6 +25,7 @@ on:
     paths:
       - 'unified-integration/requirements*.txt'
       - 'unified-integration/requirements.in'
+      - 'unified-integration/requirements-dev.in'
       - 'mcp-servers/agent_browser/package*.json'
       - 'ECC/package-lock.json'
       - 'headroom/Cargo.lock'
@@ -66,6 +68,21 @@ jobs:
             unified-integration/requirements.in
           sed '/^#/d' "$lock" | sed '/./,$!d' > "$RUNNER_TEMP/committed.txt"
           diff -u "$RUNNER_TEMP/committed.txt" "$RUNNER_TEMP/expected.txt"
+      - name: Check the test lock matches requirements-dev.in
+        run: |
+          lock=unified-integration/requirements-dev.txt
+          sed -e '/--hash=/d' -e 's/ \\$//' "$lock" > "$RUNNER_TEMP/expected-dev.txt"
+          uv pip compile --quiet --universal --python-version 3.11 \
+            --generate-hashes --only-binary :all: --no-header --no-annotate \
+            -c unified-integration/requirements.txt \
+            --output-file "$RUNNER_TEMP/expected-dev.txt" \
+            unified-integration/requirements-dev.in
+          sed '/^#/d' "$lock" | sed '/./,$!d' > "$RUNNER_TEMP/committed-dev.txt"
+          diff -u "$RUNNER_TEMP/committed-dev.txt" "$RUNNER_TEMP/expected-dev.txt"
+      - name: Audit unified-integration/requirements-dev.txt
+        run: |
+          pip-audit --progress-spinner off --require-hashes --disable-pip \
+            -r unified-integration/requirements-dev.txt
       - name: Audit unified-integration/requirements.txt
         # The lock is fully pinned with hashes, so pip-audit resolves it
         # without installing anything. The per-server requirements.txt files

@@ -71,13 +71,17 @@ privileges. It is **hidden by default** and must be enabled explicitly in
   - **Obtain from:** Aura Free tier <https://neo4j.com/cloud/aura/> or
     self-hosted
 
-- **Var:** `NEO4J_USER`
+- **Var:** `NEO4J_USERNAME`
   - **Server:** neo4j-mcp
   - **Obtain from:** instance credential
 
 - **Var:** `NEO4J_PASSWORD`
   - **Server:** neo4j-mcp
   - **Obtain from:** instance credential
+
+- **Var:** `NEO4J_DATABASE` (optional)
+  - **Server:** neo4j-mcp
+  - **Obtain from:** database name; the server default is used when empty
 
 - **Var:** `OPENAI_API_KEY`
   - **Server:** graphrag upstream, embeddings

@@ -138,7 +138,7 @@ def test_apply_defaults_method():
     assert result.provider == "ollama"
     assert result.device == "cpu"
     assert result.context_length == 1024
-    assert result.max_output_tokens == 256
+    assert result.max_output_tokens == 32
 
     # Test with partial config
     base = ap.ModelConfig(mode=3, endpoint="http://custom:11434", model="custom-model")
@@ -148,7 +148,7 @@ def test_apply_defaults_method():
     assert result.provider == "ollama"
     assert result.device == "cpu"
     assert result.context_length == 1024
-    assert result.max_output_tokens == 256
+    assert result.max_output_tokens == 32
 
     return {
         "default_endpoint": "http://127.0.0.1:11434",
@@ -257,8 +257,8 @@ def test_mode_2_custom_endpoint():
 
 
 def test_mode_3_endpoint_validation_deferred():
-    """Test 16: Mode 3 endpoint validation deferred to runtime."""
-    # HTTP endpoint (not HTTPS) - allowed for local Ollama
+    """Test 16: Mode 3 endpoint is validated at config load (loopback only)."""
+    # HTTP loopback endpoint - allowed for local Ollama
     config = ap.load_model_config({
         "preflight": {
             "mode": 3,
@@ -269,18 +269,14 @@ def test_mode_3_endpoint_validation_deferred():
     assert config.mode == 3
     assert config.diagnosis == ""
 
-    # Even invalid URL format passes at config load
-    config = ap.load_model_config({
-        "preflight": {
-            "mode": 3,
-            "endpoint": "not-a-url",
-            "model": "test"
-        }
-    })
-    assert config.mode == 3
-    assert config.diagnosis == ""
+    # Malformed or non-loopback endpoints fail closed to Mode 0.
+    for endpoint in ("not-a-url", "http://evil.com:11434", "ftp://127.0.0.1:11434"):
+        config = ap.load_model_config({
+            "preflight": {"mode": 3, "endpoint": endpoint, "model": "test"}
+        })
+        assert config.mode == 0
+        assert config.diagnosis == "mode3_settings_invalid:endpoint"
     return {"mode": config.mode, "diagnosis": config.diagnosis}
-
 
 def test_mode_3_type_coercion():
     """Test 17: Non-int numeric fields use defaults at config load (strict validation)."""
@@ -300,28 +296,34 @@ def test_mode_3_type_coercion():
 
 
 def test_mode_3_device_field():
-    """Test 18: Device field accepts various values at config load."""
-    for device in ["cpu", "gpu", "auto", "cuda", "mps", "invalid"]:
+    """Test 18: Device accepts cpu/gpu/auto; anything else normalises to cpu."""
+    for device in ["cpu", "gpu", "auto"]:
         config = ap.load_model_config({
             "preflight": {"mode": 3, "device": device, "model": "test"}
         })
         assert config.mode == 3
         assert config.device == device
         assert config.diagnosis == ""
+    for device in ["cuda", "mps", "invalid", 123]:
+        config = ap.load_model_config({
+            "preflight": {"mode": 3, "device": device, "model": "test"}
+        })
+        assert config.mode == 3
+        assert config.device == "cpu"
+        assert config.diagnosis == ""
     return {"tested_devices": ["cpu", "gpu", "auto", "cuda", "mps", "invalid"]}
 
-
 def test_mode_3_provider_field():
-    """Test 19: Provider field defaults to ollama."""
+    """Test 19: Provider defaults to ollama; any other provider fails closed."""
     config = ap.load_model_config({"preflight": {"mode": 3, "model": "test"}})
     assert config.provider == "ollama"
 
     config = ap.load_model_config({
         "preflight": {"mode": 3, "provider": "custom", "model": "test"}
     })
-    assert config.provider == "custom"
-    return {"default_provider": "ollama", "custom_provider_accepted": True}
-
+    assert config.mode == 0
+    assert config.diagnosis == "mode3_settings_invalid:provider"
+    return {"default_provider": "ollama", "custom_provider_accepted": False}
 
 def test_load_model_config_with_none():
     """Test 20: load_model_config(None) reads from file."""
@@ -362,7 +364,7 @@ def test_model_config_dataclass_defaults():
     assert config.provider == "ollama"
     assert config.device == "cpu"
     assert config.context_length == 1024
-    assert config.max_output_tokens == 256
+    assert config.max_output_tokens == 32
     assert config.diagnosis == ""
     return {
         "mode": config.mode,

@@ -128,12 +128,17 @@ async function sessionRestore(args, context) {
   const mgr = getSessionManager();
   try {
     const result = await mgr.restoreSession(snapshot, newSessionId);
-    return {
+    const restored = {
       success: true,
       sessionId: result.sessionId,
       metadata: result.metadata,
       profilePath: result.profilePath
     };
+    if (snapshot && (snapshot.cookies || snapshot.storage)) {
+      restored.note = 'Only the session settings (viewport, locale, timezone, proxy) were restored; ' +
+        'cookies and storage from the snapshot are not applied to the new profile.';
+    }
+    return restored;
   } catch (error) {
     if (error.message.includes('not found')) {
       return sessionNotFound(snapshot?.sessionId || 'unknown');

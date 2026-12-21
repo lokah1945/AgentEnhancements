@@ -110,6 +110,33 @@ async function cdpUnsubscribe(args, context) {
 // Global capture registry for network/console captures
 const captureRegistry = new Map(); // captureId -> { type, entries, handlers, cdp, sessionId }
 
+const MAX_CAPTURES = 64;
+const MAX_CAPTURE_ENTRIES = 10000;
+const MAX_BODY_CHARS = 1024 * 1024; // per response body
+const MAX_BODY_TOTAL_CHARS = 32 * 1024 * 1024; // per capture
+const MAX_TRACKED_REQUESTS = 5000;
+const BINARY_MIME = /^(image|audio|video|font)\/|^application\/(octet-stream|zip|gzip|pdf|wasm|x-protobuf)|^application\/font/i;
+
+/** A caller-supplied entry limit, bounded so one capture cannot exhaust memory. */
+function entryLimit(requested, fallback) {
+  return Number.isInteger(requested) && requested > 0 ? Math.min(requested, MAX_CAPTURE_ENTRIES) : fallback;
+}
+
+function assertCaptureRoom() {
+  if (captureRegistry.size >= MAX_CAPTURES) {
+    throw new Error(`Too many active captures (limit ${MAX_CAPTURES}); stop some with cdp_capture_stop first`);
+  }
+}
+
+/** Forget a capture's listeners when its tab goes away (the entries stay readable). */
+function detachOnClose(cdp, captureId) {
+  if (typeof cdp.once !== 'function') return;
+  cdp.once('close', () => {
+    const capture = captureRegistry.get(captureId);
+    if (capture) detachCapture(capture);
+  });
+}
+
 /**
  * Capture network traffic
  */
@@ -118,23 +145,29 @@ async function cdpNetworkCapture(args, context) {
 
   const router = getCDPRouter();
   const cdp = await router.getPageCDP(sessionId, 'default');
+  assertCaptureRoom();
 
   // Enable network domain
   await cdp.send('Network.enable');
 
   const entries = [];
-  const max = maxEntries || 500;
+  const max = entryLimit(maxEntries, 500);
   const captureId = `capture_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+  const methods = new Map(); // requestId -> method, for the method filter on responses
+  let pending = 0; // responses whose body is still being fetched (they hold a slot)
+  let bodyChars = 0;
 
   // Set up listeners
   const requestHandler = (params) => {
-    if (entries.length >= max) return;
-
     const req = params.request;
+    methods.set(params.requestId, req.method);
+    if (methods.size > MAX_TRACKED_REQUESTS) methods.delete(methods.keys().next().value);
+
+    if (entries.length + pending >= max) return;
     if (filter) {
       if (filter.urlPattern && !req.url.includes(filter.urlPattern)) return;
       if (filter.method && req.method !== filter.method) return;
-      if (filter.resourceType && req.resourceType !== filter.resourceType) return;
+      if (filter.resourceType && params.type !== filter.resourceType && req.resourceType !== filter.resourceType) return;
     }
 
     entries.push({
@@ -143,34 +176,53 @@ async function cdpNetworkCapture(args, context) {
       url: req.url,
       method: req.method,
       headers: req.headers,
-      resourceType: req.resourceType,
+      resourceType: params.type || req.resourceType,
       timestamp: params.timestamp,
       timestampMonotonic: Date.now()
     });
   };
 
   const responseHandler = async (params) => {
-    if (entries.length >= max) return;
+    if (entries.length + pending >= max) return;
 
     const resp = params.response;
     if (filter) {
       if (filter.urlPattern && !resp.url.includes(filter.urlPattern)) return;
+      if (filter.method && methods.get(params.requestId) !== filter.method) return;
+      if (filter.resourceType && params.type !== filter.resourceType) return;
     }
 
+    pending += 1; // reserve the slot before awaiting, so concurrent responses cannot overshoot max
     let body = null;
-    if (includeBody !== false) {
-      try {
-        const bodyResult = await cdp.send('Network.getResponseBody', { requestId: params.requestId });
-        body = bodyResult.body;
-        if (bodyResult.base64Encoded) {
-          body = Buffer.from(body, 'base64').toString('utf8');
+    let bodyNote;
+    try {
+      if (includeBody !== false) {
+        if (BINARY_MIME.test(resp.mimeType || '')) {
+          bodyNote = 'binary body skipped';
+        } else if (bodyChars >= MAX_BODY_TOTAL_CHARS) {
+          bodyNote = 'capture body budget exhausted';
+        } else {
+          try {
+            const bodyResult = await cdp.send('Network.getResponseBody', { requestId: params.requestId });
+            body = bodyResult.body;
+            if (bodyResult.base64Encoded) {
+              body = Buffer.from(body, 'base64').toString('utf8');
+            }
+            if (typeof body === 'string' && body.length > MAX_BODY_CHARS) {
+              body = body.slice(0, MAX_BODY_CHARS);
+              bodyNote = 'body truncated';
+            }
+            if (typeof body === 'string') bodyChars += body.length;
+          } catch (e) {
+            body = { error: e.message };
+          }
         }
-      } catch (e) {
-        body = { error: e.message };
       }
+    } finally {
+      pending -= 1;
     }
 
-    entries.push({
+    const entry = {
       type: 'response',
       requestId: params.requestId,
       url: resp.url,
@@ -181,7 +233,9 @@ async function cdpNetworkCapture(args, context) {
       body,
       timestamp: params.timestamp,
       timestampMonotonic: Date.now()
-    });
+    };
+    if (bodyNote) entry.bodyNote = bodyNote;
+    entries.push(entry);
   };
 
   cdp.on('Network.requestWillBeSent', requestHandler);
@@ -195,6 +249,7 @@ async function cdpNetworkCapture(args, context) {
     cdp,
     sessionId
   });
+  detachOnClose(cdp, captureId);
 
   return {
     success: true,
@@ -203,35 +258,47 @@ async function cdpNetworkCapture(args, context) {
   };
 }
 
+/** Text form of one Runtime.consoleAPICalled argument. */
+function consoleArgText(arg) {
+  if (!arg) return '';
+  if (arg.value !== undefined) return typeof arg.value === 'string' ? arg.value : JSON.stringify(arg.value);
+  if (arg.unserializableValue !== undefined) return String(arg.unserializableValue);
+  return arg.description !== undefined ? String(arg.description) : '';
+}
+
 /**
- * Capture console messages
+ * Capture console messages (Runtime.consoleAPICalled: console.log, warn, error, ...)
  */
 async function cdpConsoleCapture(args, context) {
   const { sessionId, maxEntries } = args;
 
   const router = getCDPRouter();
   const cdp = await router.getPageCDP(sessionId, 'default');
+  assertCaptureRoom();
 
-  await cdp.send('Console.enable');
-
+  // The Runtime domain is enabled for every tab when its CDP session is created.
   const entries = [];
-  const max = maxEntries || 200;
+  const max = entryLimit(maxEntries, 200);
   const captureId = `console_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
 
   const handler = (params) => {
     if (entries.length >= max) return;
 
+    const consoleArgs = Array.isArray(params.args) ? params.args : [];
     entries.push({
       type: params.type,
-      text: params.args?.map(a => a.value).join(' ') || '',
-      args: params.args?.map(a => ({ type: a.type, value: a.value })) || [],
+      text: consoleArgs.map(consoleArgText).join(' '),
+      args: consoleArgs.map(a => ({
+        type: a.type,
+        value: a.value !== undefined ? a.value : (a.unserializableValue !== undefined ? a.unserializableValue : a.description)
+      })),
       stackTrace: params.stackTrace,
       timestamp: params.timestamp,
       timestampMonotonic: Date.now()
     });
   };
 
-  cdp.on('Console.messageAdded', handler);
+  cdp.on('Runtime.consoleAPICalled', handler);
 
   // Store in registry
   captureRegistry.set(captureId, {
@@ -241,6 +308,7 @@ async function cdpConsoleCapture(args, context) {
     cdp,
     sessionId
   });
+  detachOnClose(cdp, captureId);
 
   return {
     success: true,
@@ -256,7 +324,7 @@ function detachCapture(capture) {
       capture.cdp.off('Network.requestWillBeSent', capture.handlers.requestHandler);
       capture.cdp.off('Network.responseReceived', capture.handlers.responseHandler);
     } else if (capture.type === 'console') {
-      capture.cdp.off('Console.messageAdded', capture.handlers.handler);
+      capture.cdp.off('Runtime.consoleAPICalled', capture.handlers.handler);
     }
   } catch (e) {}
 }

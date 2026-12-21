@@ -60,8 +60,40 @@ async function findElement(cdp, selector, xpath, { withBox = false } = {}) {
     throw new Error(`Element not found for ${description}`);
   }
   if (!withBox) return { objectId };
-  const box = await cdp.send('DOM.getBoxModel', { objectId });
+  // Elements below the fold have no usable viewport coordinates until they are scrolled in.
+  try {
+    await cdp.send('DOM.scrollIntoViewIfNeeded', { objectId });
+  } catch (e) {
+    // Detached or non-scrollable nodes: fall through to the box model lookup.
+  }
+  let box;
+  try {
+    box = await cdp.send('DOM.getBoxModel', { objectId });
+  } catch (e) {
+    throw new Error(`Element has no layout box for ${description}: ${e.message}`);
+  }
   return { objectId, box: box.model };
+}
+
+/**
+ * Bounding rectangle of a CDP box model. Quads are flat [x1, y1, x2, y2, ...]
+ * arrays; the content box is preferred, the border box is the fallback.
+ * Returns { x, y, width, height } in viewport CSS pixels.
+ */
+function boxBounds(model) {
+  const quad = (model && (model.content || model.border)) || [];
+  const xs = [];
+  const ys = [];
+  for (let i = 0; i + 1 < quad.length; i += 2) {
+    xs.push(quad[i]);
+    ys.push(quad[i + 1]);
+  }
+  if (!xs.length || xs.some((v) => !Number.isFinite(v)) || ys.some((v) => !Number.isFinite(v))) {
+    throw new Error('Element has no usable layout box');
+  }
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
 }
 
 module.exports = {
@@ -69,5 +101,6 @@ module.exports = {
   querySelectorAllExpression,
   xpathExpression,
   xpathAllExpression,
-  findElement
+  findElement,
+  boxBounds
 };

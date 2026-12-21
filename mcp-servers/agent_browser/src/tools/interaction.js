@@ -12,7 +12,43 @@ const {
   humanDwell,
   calculateTargetPoint
 } = require('../human-behavior');
-const { findElement: findElementBase } = require('./dom-utils');
+const { findElement: findElementBase, boxBounds } = require('./dom-utils');
+const { pressKey, modifierValue } = require('./keys');
+
+const DEFAULT_VIEWPORT = { width: 1920, height: 1080 };
+const MAX_CLICK_COUNT = 10;
+const MAX_HOVER_MS = 60000;
+const MAX_TYPE_MS = Number(process.env.AGENT_BROWSER_TYPE_MAX_MS) || 100000;
+
+/** The emulated viewport of a session (the mouse must stay inside it). */
+function viewportOf(router, sessionId) {
+  try {
+    const metrics = router.getSession(sessionId).emulationConfig.deviceMetrics;
+    if (metrics && metrics.width > 0 && metrics.height > 0) {
+      return { width: metrics.width, height: metrics.height };
+    }
+  } catch (e) {
+    // fall through to the default
+  }
+  return { ...DEFAULT_VIEWPORT };
+}
+
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A caller-supplied {x, y} must hold finite numbers (NaN would reach CDP as null). */
+function checkPosition(position) {
+  if (position === undefined || position === null) return undefined;
+  if (!Number.isFinite(position.x) || !Number.isFinite(position.y)) {
+    throw new Error('position requires finite numeric x and y');
+  }
+  return { x: position.x, y: position.y };
+}
+
+/** Random point inside the element addressed by selector/xpath. */
+async function pickPoint(cdp, selector, xpath) {
+  const { box } = await findElement(cdp, selector, xpath);
+  return calculateTargetPoint(boxBounds(box));
+}
 
 /** Find an element and its box model. */
 function findElement(cdp, selector, xpath) {
@@ -37,30 +73,22 @@ async function click(args, context) {
   const router = getCDPRouter();
   const cdp = await router.getPageCDP(sessionId, 'default');
 
-  let targetPos = position;
+  let targetPos = checkPosition(position);
+
+  const count = clickCount === undefined ? 1 : clickCount;
+  if (!Number.isInteger(count) || count < 1 || count > MAX_CLICK_COUNT) {
+    throw new Error(`clickCount must be an integer between 1 and ${MAX_CLICK_COUNT}`);
+  }
+  const viewport = viewportOf(router, sessionId);
 
   if (!targetPos) {
-    const { box } = await findElement(cdp, selector, xpath);
-    // Box model returns border box - use content box center
-    const contentBox = box.content || box.border;
-    const points = contentBox.map(p => ({ x: p.x, y: p.y }));
-    const minX = Math.min(...points.map(p => p.x));
-    const maxX = Math.max(...points.map(p => p.x));
-    const minY = Math.min(...points.map(p => p.y));
-    const maxY = Math.max(...points.map(p => p.y));
-
-    targetPos = calculateTargetPoint({
-      x: minX,
-      y: minY,
-      width: maxX - minX,
-      height: maxY - minY
-    });
+    targetPos = await pickPoint(cdp, selector, xpath);
   }
 
   // Human-like approach
-  let currentPos = { x: 960, y: 540 }; // Default center position
+  let currentPos = { x: Math.round(viewport.width / 2), y: Math.round(viewport.height / 2) };
   if (humanize !== false) {
-    const moveResult = await humanMove(cdp, targetPos, { persona: args.persona, currentPos });
+    const moveResult = await humanMove(cdp, targetPos, { persona: args.persona, currentPos, viewportSize: viewport });
     currentPos = moveResult.finalPos;
   } else {
     // Direct move
@@ -76,11 +104,10 @@ async function click(args, context) {
   }
 
   // Click
-  const modMap = { 'Alt': 1, 'Control': 2, 'Meta': 4, 'Shift': 8 };
-  const modValue = (modifiers || []).reduce((acc, m) => acc + (modMap[m] || 0), 0);
+  const modValue = modifierValue(modifiers);
   const buttonMap = { 'left': 'left', 'right': 'right', 'middle': 'middle' };
 
-  for (let i = 0; i < (clickCount || 1); i++) {
+  for (let i = 0; i < count; i++) {
     await cdp.send('Input.dispatchMouseEvent', {
       type: 'mousePressed',
       x: currentPos.x,
@@ -101,7 +128,7 @@ async function click(args, context) {
       clickCount: i + 1
     });
 
-    if (i < (clickCount || 1) - 1) {
+    if (i < count - 1) {
       await new Promise(r => setTimeout(r, 80 + Math.random() * 70));
     }
   }
@@ -118,6 +145,16 @@ async function type(args, context) {
   const router = getCDPRouter();
   const cdp = await router.getPageCDP(sessionId, 'default');
 
+  // Code points, not UTF-16 units: a surrogate pair must reach the page whole.
+  const chars = Array.from(text);
+  const human = humanize !== false;
+  const baseDelay = human ? (typingSpeed === 'slow' ? 200 : typingSpeed === 'fast' ? 60 : 120) : 0;
+  if (baseDelay * chars.length > MAX_TYPE_MS) {
+    throw new Error(`Text too long for humanized typing (${chars.length} characters would take about ` +
+      `${Math.round(baseDelay * chars.length / 1000)} s, limit ${Math.round(MAX_TYPE_MS / 1000)} s): ` +
+      'split it into several calls or pass humanize: false');
+  }
+
   // Focus element
   if (selector || xpath) {
     const { objectId } = await findElement(cdp, selector, xpath);
@@ -126,72 +163,45 @@ async function type(args, context) {
 
   // Clear if requested
   if (clearFirst) {
-    await cdp.send('Input.dispatchKeyEvent', {
-      type: 'keyDown',
-      key: 'a',
-      modifiers: 2, // Control
-      text: ''
-    });
-    await cdp.send('Input.dispatchKeyEvent', {
-      type: 'keyUp',
-      key: 'a',
-      modifiers: 2,
-      text: ''
-    });
-    await new Promise(r => setTimeout(r, 50));
+    await pressKey(cdp, 'a', { modifiers: ['Control'] });
+    await pressKey(cdp, 'Backspace');
+    await sleepMs(50);
   }
 
-  // Type with human-like timing
-  const baseDelay = typingSpeed === 'slow' ? 200 : typingSpeed === 'fast' ? 60 : 120;
-  const errRate = errorRate || 0.02;
+  const errRate = Number.isFinite(errorRate) ? Math.min(Math.max(errorRate, 0), 1) : 0.02;
 
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
+  const signal = context && context.signal;
+  for (let i = 0; i < chars.length; i++) {
+    // The call timed out: stop typing into the page behind the caller's back.
+    if (signal && signal.aborted) throw new Error('Typing aborted: the tool call timed out');
+    const char = chars[i];
 
-    // Random typo
-    if (humanize !== false && Math.random() < errRate && i < text.length - 1) {
+    // Random typo, immediately corrected
+    if (human && Math.random() < errRate && i < chars.length - 1) {
       const wrongChar = String.fromCharCode(97 + Math.floor(Math.random() * 26));
-      await cdp.send('Input.dispatchKeyEvent', {
-        type: 'keyDown',
-        key: wrongChar,
-        text: wrongChar
-      });
-      await cdp.send('Input.dispatchKeyEvent', {
-        type: 'keyUp',
-        key: wrongChar,
-        text: ''
-      });
-      await new Promise(r => setTimeout(r, 80 + Math.random() * 100));
-
-      // Backspace
-      await cdp.send('Input.dispatchKeyEvent', {
-        type: 'keyDown',
-        key: 'Backspace',
-        text: ''
-      });
-      await cdp.send('Input.dispatchKeyEvent', {
-        type: 'keyUp',
-        key: 'Backspace',
-        text: ''
-      });
-      await new Promise(r => setTimeout(r, 80 + Math.random() * 100));
+      await pressKey(cdp, wrongChar);
+      await sleepMs(80 + Math.random() * 100);
+      await pressKey(cdp, 'Backspace');
+      await sleepMs(80 + Math.random() * 100);
     }
 
     // Correct character
-    await cdp.send('Input.dispatchKeyEvent', {
-      type: 'keyDown',
-      key: char,
-      text: char
-    });
-    await cdp.send('Input.dispatchKeyEvent', {
-      type: 'keyUp',
-      key: char,
-      text: ''
-    });
+    if (char === '\n' || char === '\r') {
+      await pressKey(cdp, 'Enter');
+    } else if (char === '\t') {
+      await pressKey(cdp, 'Tab');
+    } else if (char.codePointAt(0) > 126 || char.codePointAt(0) < 32) {
+      // Non-ASCII (including astral) characters have no key events.
+      await cdp.send('Input.insertText', { text: char });
+    } else {
+      await pressKey(cdp, char);
+    }
 
     // Variable delay
-    const delay = baseDelay + (Math.random() - 0.5) * baseDelay * 0.5;
-    await new Promise(r => setTimeout(r, Math.max(20, delay)));
+    if (baseDelay > 0) {
+      const delay = baseDelay + (Math.random() - 0.5) * baseDelay * 0.5;
+      await sleepMs(Math.max(20, delay));
+    }
   }
 
   return { success: true, length: text.length };
@@ -206,28 +216,21 @@ async function hover(args, context) {
   const router = getCDPRouter();
   const cdp = await router.getPageCDP(sessionId, 'default');
 
-  let targetPos = position;
-
+  let targetPos = checkPosition(position);
   if (!targetPos) {
-    const { box } = await findElement(cdp, selector, xpath);
-    const contentBox = box.content || box.border;
-    const points = contentBox.map(p => ({ x: p.x, y: p.y }));
-    const minX = Math.min(...points.map(p => p.x));
-    const maxX = Math.max(...points.map(p => p.x));
-    const minY = Math.min(...points.map(p => p.y));
-    const maxY = Math.max(...points.map(p => p.y));
-
-    targetPos = calculateTargetPoint({
-      x: minX,
-      y: minY,
-      width: maxX - minX,
-      height: maxY - minY
-    });
+    targetPos = await pickPoint(cdp, selector, xpath);
   }
+  const viewport = viewportOf(router, sessionId);
+  const holdMs = Number.isFinite(duration) ? Math.min(Math.max(duration, 0), MAX_HOVER_MS) : 0;
 
-  let currentPos = { x: 960, y: 540 };
+  let currentPos = { x: Math.round(viewport.width / 2), y: Math.round(viewport.height / 2) };
   if (humanize !== false) {
-    const hoverResult = await humanHover(cdp, targetPos, { persona: args.persona, duration, currentPos });
+    const hoverResult = await humanHover(cdp, targetPos, {
+      persona: args.persona,
+      duration: holdMs || undefined,
+      currentPos,
+      viewportSize: viewport
+    });
     currentPos = hoverResult.finalPos;
   } else {
     await cdp.send('Input.dispatchMouseEvent', {
@@ -242,8 +245,8 @@ async function hover(args, context) {
   }
 
   // Hold hover
-  if (duration) {
-    await new Promise(r => setTimeout(r, duration));
+  if (holdMs) {
+    await sleepMs(holdMs);
   }
 
   return { success: true, target: targetPos };
@@ -267,6 +270,7 @@ async function scroll(args, context) {
     viewportSize: { width: viewport.width, height: viewport.height },
     persona: args.persona
   };
+  const dir = scrollConfig.direction;
 
   if (distance) {
     scrollConfig.distance = distance;
@@ -281,17 +285,19 @@ async function scroll(args, context) {
     return { success: true, ...result };
   } else {
     // Direct scroll via wheel
-    const deltaY = direction === 'up' ? -(distance || 300) : (distance || 300);
+    const amount = Math.abs(distance || 300);
+    const sign = dir === 'up' || dir === 'left' ? -1 : 1;
+    const horizontal = dir === 'left' || dir === 'right';
     await cdp.send('Input.dispatchMouseEvent', {
       type: 'mouseWheel',
       x: viewport.width / 2,
       y: viewport.height / 2,
-      deltaX: 0,
-      deltaY,
+      deltaX: horizontal ? sign * amount : 0,
+      deltaY: horizontal ? 0 : sign * amount,
       modifiers: 0,
       pointerType: 'mouse'
     });
-    return { success: true, distance: distance || 300 };
+    return { success: true, distance: amount };
   }
 }
 
@@ -304,37 +310,21 @@ async function dragDrop(args, context) {
   const router = getCDPRouter();
   const cdp = await router.getPageCDP(sessionId, 'default');
 
-  // Find source
-  const { box: sourceBox } = await findElement(cdp, sourceSelector, sourceXpath);
-  const sourcePoints = (sourceBox.content || sourceBox.border).map(p => ({ x: p.x, y: p.y }));
-  const sourcePos = calculateTargetPoint({
-    x: Math.min(...sourcePoints.map(p => p.x)),
-    y: Math.min(...sourcePoints.map(p => p.y)),
-    width: Math.max(...sourcePoints.map(p => p.x)) - Math.min(...sourcePoints.map(p => p.x)),
-    height: Math.max(...sourcePoints.map(p => p.y)) - Math.min(...sourcePoints.map(p => p.y))
-  });
+  const viewport = viewportOf(router, sessionId);
+  const sourcePos = await pickPoint(cdp, sourceSelector, sourceXpath);
+  const targetPos = await pickPoint(cdp, targetSelector, targetXpath);
 
-  // Find target
-  const { box: targetBox } = await findElement(cdp, targetSelector, targetXpath);
-  const targetPoints = (targetBox.content || targetBox.border).map(p => ({ x: p.x, y: p.y }));
-  const targetPos = calculateTargetPoint({
-    x: Math.min(...targetPoints.map(p => p.x)),
-    y: Math.min(...targetPoints.map(p => p.y)),
-    width: Math.max(...targetPoints.map(p => p.x)) - Math.min(...targetPoints.map(p => p.x)),
-    height: Math.max(...targetPoints.map(p => p.y)) - Math.min(...targetPoints.map(p => p.y))
-  });
-
-  let currentPos = { x: 960, y: 540 };
+  let currentPos = { x: Math.round(viewport.width / 2), y: Math.round(viewport.height / 2) };
   if (humanize !== false) {
-    const dragResult = await humanDragDrop(cdp, sourcePos, targetPos, { persona: args.persona, currentPos });
+    const dragResult = await humanDragDrop(cdp, sourcePos, targetPos, { persona: args.persona, currentPos, viewportSize: viewport });
     currentPos = dragResult.finalPos;
   } else {
     // Direct drag
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: sourcePos.x, y: sourcePos.y, modifiers: 0, button: 'none', clickCount: 0 });
     await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: sourcePos.x, y: sourcePos.y, modifiers: 0, button: 'left', clickCount: 1 });
-    await new Promise(r => setTimeout(r, 100));
+    await sleepMs(100);
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: targetPos.x, y: targetPos.y, modifiers: 0, button: 'left', clickCount: 1 });
-    await new Promise(r => setTimeout(r, 100));
+    await sleepMs(100);
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: targetPos.x, y: targetPos.y, modifiers: 0, button: 'left', clickCount: 1 });
     currentPos = targetPos;
   }
@@ -351,24 +341,10 @@ async function keyPress(args, context) {
   const router = getCDPRouter();
   const cdp = await router.getPageCDP(sessionId, 'default');
 
-  const modMap = { 'Alt': 1, 'Control': 2, 'Meta': 4, 'Shift': 8 };
-  const modValue = (modifiers || []).reduce((acc, m) => acc + (modMap[m] || 0), 0);
-
-  await cdp.send('Input.dispatchKeyEvent', {
-    type: 'keyDown',
-    key,
-    text: text || key,
-    modifiers: modValue
-  });
-
-  await new Promise(r => setTimeout(r, 30 + Math.random() * 50));
-
-  await cdp.send('Input.dispatchKeyEvent', {
-    type: 'keyUp',
-    key,
-    text: '',
-    modifiers: modValue
-  });
+  if (typeof key !== 'string' || !key) {
+    throw new Error('key is required');
+  }
+  await pressKey(cdp, key, { modifiers, text, holdMs: 30 + Math.random() * 50 });
 
   return { success: true };
 }

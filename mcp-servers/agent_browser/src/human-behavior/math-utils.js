@@ -77,6 +77,16 @@ function easeInOutSine(t) {
 }
 
 /**
+ * Sine ease-in-out POSITION profile: 0 at t=0, 1 at t=1, monotonic. Its
+ * derivative is the bell-shaped velocity profile of easeInOutSine.
+ * @param {number} t - Progress (0-1)
+ * @returns {number} Eased progress (0-1)
+ */
+function easeInOutSinePosition(t) {
+  return 0.5 - 0.5 * Math.cos(Math.PI * t);
+}
+
+/**
  * Generate random integer in range [min, max]
  * @param {number} min
  * @param {number} max
@@ -177,6 +187,7 @@ module.exports = {
   cubicBezierPoint,
   fittsMovementTime,
   easeInOutSine,
+  easeInOutSinePosition,
   getRandomInt,
   sleep,
   getHumanDelay,

@@ -3,7 +3,7 @@
  */
 
 const { getCDPRouter } = require('../cdp-router-wrapper');
-const { querySelectorExpression, xpathExpression } = require('./dom-utils');
+const { findElement, boxBounds } = require('./dom-utils');
 
 /**
  * Take screenshot via CDP
@@ -41,51 +41,76 @@ async function screenshot(args, context) {
   }
 
   if (selector || xpath) {
-    // Element screenshot
-    let elementResult;
-
-    if (xpath) {
-      elementResult = await cdp.send('Runtime.evaluate', {
-        expression: xpathExpression(xpath),
-        returnByValue: false
-      });
-    } else {
-      elementResult = await cdp.send('Runtime.evaluate', {
-        expression: querySelectorExpression(selector),
-        returnByValue: false
-      });
+    // Element screenshot: the element is scrolled into view, its viewport box is
+    // converted to page coordinates (the capture clip is in page space).
+    const { box } = await findElement(cdp, selector, xpath, { withBox: true });
+    const bounds = boxBounds(box);
+    if (!(bounds.width > 0 && bounds.height > 0)) {
+      throw new Error('Element has no visible area to screenshot');
     }
-
-    if (!elementResult.result?.objectId) {
-      throw new Error('Element not found for screenshot');
+    let pageX = 0;
+    let pageY = 0;
+    try {
+      const metrics = await cdp.send('Page.getLayoutMetrics');
+      const viewport = metrics.cssVisualViewport || metrics.visualViewport || {};
+      pageX = viewport.pageX || 0;
+      pageY = viewport.pageY || 0;
+    } catch (e) {
+      // keep viewport coordinates
     }
-
-    // Get element box model
-    const boxModel = await cdp.send('DOM.getBoxModel', { objectId: elementResult.result.objectId });
-    const contentBox = boxModel.model.content || boxModel.model.border;
-    const points = contentBox.map(p => ({ x: p.x, y: p.y }));
-    const minX = Math.min(...points.map(p => p.x));
-    const minY = Math.min(...points.map(p => p.y));
-    const maxX = Math.max(...points.map(p => p.x));
-    const maxY = Math.max(...points.map(p => p.y));
 
     screenshotOptions.clip = {
-      x: minX,
-      y: minY,
-      width: maxX - minX,
-      height: maxY - minY,
+      x: bounds.x + pageX,
+      y: bounds.y + pageY,
+      width: bounds.width,
+      height: bounds.height,
       scale: 1
     };
   }
 
-  const result = await cdp.send('Page.captureScreenshot', screenshotOptions);
+  if (screenshotOptions.clip && !omitBackground) {
+    // A region outside the visible viewport is only captured with this flag.
+    screenshotOptions.captureBeyondViewport = true;
+  }
+
+  let result;
+  if (omitBackground) {
+    // Transparent PNG: drop the default white page background for the capture only.
+    let overridden = true;
+    try {
+      await cdp.send('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } });
+    } catch (e) {
+      overridden = false; // still a valid PNG, just with the default background
+    }
+    try {
+      result = await cdp.send('Page.captureScreenshot', screenshotOptions);
+    } finally {
+      if (overridden) {
+        try {
+          await cdp.send('Emulation.setDefaultBackgroundColorOverride', {});
+        } catch (e) {
+          // the page is gone; nothing to restore
+        }
+      }
+    }
+  } else {
+    result = await cdp.send('Page.captureScreenshot', screenshotOptions);
+  }
 
   return {
     success: true,
     data: result.data, // Base64 encoded
-    format: format || 'png',
-    mimeType: format === 'jpeg' ? 'image/jpeg' : 'image/png'
+    format: screenshotOptions.format,
+    mimeType: screenshotOptions.format === 'jpeg' ? 'image/jpeg' : 'image/png'
   };
+}
+
+/** A PDF margin given in points (string or number) as inches; unset means 0.4 in, "0" means none. */
+function marginInches(value) {
+  if (value === undefined || value === null || value === '') return 0.4;
+  const points = parseFloat(value);
+  if (!Number.isFinite(points) || points < 0) throw new Error(`Invalid PDF margin: ${value}`);
+  return points / 72;
 }
 
 /**
@@ -110,10 +135,10 @@ async function pdf(args, context) {
     printBackground: printBackground !== false,
     paperWidth: paperWidth || paper.width,
     paperHeight: paperHeight || paper.height,
-    marginTop: margin?.top ? parseFloat(margin.top) / 72 : 0.4,
-    marginBottom: margin?.bottom ? parseFloat(margin.bottom) / 72 : 0.4,
-    marginLeft: margin?.left ? parseFloat(margin.left) / 72 : 0.4,
-    marginRight: margin?.right ? parseFloat(margin.right) / 72 : 0.4,
+    marginTop: marginInches(margin?.top),
+    marginBottom: marginInches(margin?.bottom),
+    marginLeft: marginInches(margin?.left),
+    marginRight: marginInches(margin?.right),
     scale: scale || 1,
     preferCSSPageSize: true
   };

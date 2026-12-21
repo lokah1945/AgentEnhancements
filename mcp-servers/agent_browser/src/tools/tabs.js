@@ -35,7 +35,7 @@ async function tabSwitch(args, context) {
   let pageId = tabId;
   if (tabIndex !== undefined) {
     const pages = await router.getPages(sessionId);
-    if (tabIndex >= 0 && tabIndex < pages.length) {
+    if (Number.isInteger(tabIndex) && tabIndex >= 0 && tabIndex < pages.length) {
       pageId = pages[tabIndex].pageId;
     } else {
       throw new Error(`Tab index out of range: ${tabIndex}`);
@@ -62,7 +62,7 @@ async function tabClose(args, context) {
   let pageId = tabId;
   if (tabIndex !== undefined) {
     const pages = await router.getPages(sessionId);
-    if (tabIndex >= 0 && tabIndex < pages.length) {
+    if (Number.isInteger(tabIndex) && tabIndex >= 0 && tabIndex < pages.length) {
       pageId = pages[tabIndex].pageId;
     } else {
       throw new Error(`Tab index out of range: ${tabIndex}`);
@@ -111,7 +111,7 @@ async function tabGet(args, context) {
   let pageId = tabId;
   if (tabIndex !== undefined) {
     const pages = await router.getPages(sessionId);
-    if (tabIndex >= 0 && tabIndex < pages.length) {
+    if (Number.isInteger(tabIndex) && tabIndex >= 0 && tabIndex < pages.length) {
       pageId = pages[tabIndex].pageId;
     } else {
       throw new Error(`Tab index out of range: ${tabIndex}`);

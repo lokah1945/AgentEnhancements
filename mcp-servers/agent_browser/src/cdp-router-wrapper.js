@@ -29,6 +29,17 @@ function setBrowserLauncher(launcher) {
   return previous;
 }
 
+/**
+ * Playwright appends its launch call log (the full argv, including any proxy
+ * setting) to launch failures. Keep the first paragraph only.
+ */
+function sanitizeLaunchError(error) {
+  const message = String((error && error.message) || error);
+  const trimmed = message.split(/\n\s*Call log:/)[0].trim();
+  if (trimmed === message) return error instanceof Error ? error : new Error(message);
+  return new Error(trimmed || 'Browser launch failed');
+}
+
 let sessionManager = null;
 let cdpRouter = null;
 const activeBrowsers = new Map(); // sessionId -> { browser, context }
@@ -87,23 +98,28 @@ async function launchSessionBrowser(sessionId, config) {
     userDataDir = '';
   }
 
-  const browser = await getBrowserLauncher().launchPersistentContext(userDataDir, {
-    executablePath: config.executablePath,
-    headless,
-    args: buildLaunchArgs({
-      viewport: session.viewport,
-      locale: session.locale,
+  let browser;
+  try {
+    browser = await getBrowserLauncher().launchPersistentContext(userDataDir, {
+      executablePath: config.executablePath,
       headless,
-      proxy: session.proxy,
-      insecure
-    }),
-    viewport: null, // CLI args only
-    ignoreDefaultArgs: ['--enable-automation', '--disable-extensions'],
-    userAgent: config.userAgent,
-    timezoneId: session.timezone,
-    locale: session.locale,
-    geolocation: config.geolocation
-  });
+      args: buildLaunchArgs({
+        viewport: session.viewport,
+        locale: session.locale,
+        headless,
+        proxy: session.proxy,
+        insecure
+      }),
+      viewport: null, // CLI args only
+      ignoreDefaultArgs: ['--enable-automation', '--disable-extensions'],
+      userAgent: config.userAgent,
+      timezoneId: session.timezone,
+      locale: session.locale,
+      geolocation: config.geolocation
+    });
+  } catch (error) {
+    throw sanitizeLaunchError(error);
+  }
 
   const router = getCDPRouter();
   try {

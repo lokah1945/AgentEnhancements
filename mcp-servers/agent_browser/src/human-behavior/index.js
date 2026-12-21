@@ -23,6 +23,8 @@ module.exports = {
   math: mathUtils,
 
   // Convenience exports
+  calculateTargetPoint: mousePhysics.calculateTargetPoint,
+  getInitialMousePos: mousePhysics.getInitialMousePos,
   humanMove: mousePhysics.humanMove,
   humanClick: mousePhysics.humanClick,
   humanHover: mousePhysics.humanHover,

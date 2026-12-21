@@ -133,8 +133,10 @@ function generateScrollSteps(config) {
   const stepCount = clamp(Math.round(distance / 50), 5, 30);
   const baseDelay = getHumanDelay(16, 0.3); // ~60fps base
 
-  // Determine scroll delta per step
-  const totalDelta = direction === ScrollDirection.UP ? -distance : distance;
+  // Wheel deltas: positive deltaY scrolls down, positive deltaX scrolls right.
+  const backwards = direction === ScrollDirection.UP || direction === ScrollDirection.LEFT;
+  const horizontal = direction === ScrollDirection.LEFT || direction === ScrollDirection.RIGHT;
+  const totalDelta = backwards ? -Math.abs(distance) : Math.abs(distance);
   const deltaPerStep = totalDelta / stepCount;
 
   for (let i = 1; i <= stepCount; i++) {
@@ -142,15 +144,11 @@ function generateScrollSteps(config) {
     const velocity = scrollVelocityProfile(progress);
     const stepDelta = deltaPerStep * velocity;
 
-    // Add micro-variance
-    const variance = stepDelta * 0.1 * gaussianRandom(0, 1);
+    // Add micro-variance (never enough to flip the direction)
+    const variance = stepDelta * 0.1 * clamp(gaussianRandom(0, 1), -3, 3);
 
-    let dx = 0, dy = 0;
-    if (direction === ScrollDirection.LEFT || direction === ScrollDirection.RIGHT) {
-      dx = direction === ScrollDirection.LEFT ? stepDelta + variance : -(stepDelta + variance);
-    } else {
-      dy = direction === ScrollDirection.UP ? -(stepDelta + variance) : stepDelta + variance;
-    }
+    const dx = horizontal ? stepDelta + variance : 0;
+    const dy = horizontal ? 0 : stepDelta + variance;
 
     // Variable delay based on velocity
     const delay = baseDelay / Math.max(0.3, velocity);

@@ -93,7 +93,13 @@ class CDPRouter {
    */
   async getPageCDP(sessionId, pageId = 'default', emulationConfig = null) {
     const session = this.getSession(sessionId);
-    const page = pageId === 'default' ? this.resolveDefaultPage(session) : this.findPageById(session, pageId);
+    let page = pageId === 'default' ? this.resolveDefaultPage(session) : this.findPageById(session, pageId);
+    if (!page && pageId === 'default') {
+      // The last tab was closed: the browser is still running, so give the
+      // session a fresh blank tab instead of failing every call until tab_new.
+      page = await session.context.newPage();
+      session.defaultPage = page;
+    }
     if (!page) {
       throw new Error(`Page not found: ${pageId}`);
     }
@@ -297,13 +303,24 @@ class CDPRouter {
     const session = this.getSession(sessionId);
     const page = await session.context.newPage();
     const pid = this.getPageId(page);
-    const cdp = await this.getPageCDP(sessionId, pid);
+    try {
+      const cdp = await this.getPageCDP(sessionId, pid);
 
-    if (url && url !== 'about:blank') {
-      await page.goto(url, { waitUntil: 'domcontentloaded' });
+      if (url && url !== 'about:blank') {
+        await page.goto(url, { waitUntil: 'domcontentloaded' });
+      }
+
+      return { pageId: pid, page, cdp };
+    } catch (error) {
+      // The caller never receives this tab's id, so close it instead of leaking it.
+      await this.forgetPage(session, pid);
+      try {
+        await page.close();
+      } catch (e) {}
+      // Playwright appends its call log to navigation errors; the first paragraph says what failed.
+      if (error && typeof error.message === 'string') error.message = error.message.split(/\n\s*Call log:/)[0].trim();
+      throw error;
     }
-
-    return { pageId: pid, page, cdp };
   }
 
   /**

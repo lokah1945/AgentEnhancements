@@ -21,7 +21,8 @@ const http = require('http');
 const {
   initializeBrowser,
   closeBrowser,
-  activeBrowsers
+  activeBrowsers,
+  getCDPRouter
 } = require('./cdp-router-wrapper');
 const { notificationManager, getNotificationManager } = require('./notifications');
 const {
@@ -1374,6 +1375,38 @@ function isToolFailure(result) {
   return isPlainObject(result) && (result.success === false || isPlainObject(result.error));
 }
 
+const DEFAULT_TOOL_TIMEOUT_MS = 120000;
+const SHUTDOWN_WATCHDOG_MS = 20000;
+
+/** Per-call time limit (AGENT_BROWSER_TOOL_TIMEOUT_MS), longer when the call asks for a longer navigation timeout. */
+function toolTimeoutMs(args) {
+  const configured = Number(process.env.AGENT_BROWSER_TOOL_TIMEOUT_MS);
+  let limit = Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_TOOL_TIMEOUT_MS;
+  if (isPlainObject(args) && Number.isFinite(args.timeout) && args.timeout > 0) {
+    limit = Math.max(limit, args.timeout + 10000);
+  }
+  return limit;
+}
+
+class ToolTimeoutError extends Error {}
+
+/**
+ * After a call timed out, stop whatever script still runs in the session's
+ * tabs so the page (and the serial queue) can serve the next call.
+ */
+async function recoverAfterTimeout(name, args) {
+  if (!BROWSER_TOOLS.has(name) || !activeBrowsers.has(args.sessionId)) return;
+  try {
+    const session = getCDPRouter().getSession(args.sessionId);
+    await Promise.all([...session.pages.values()].map((pageData) => Promise.race([
+      Promise.resolve().then(() => pageData.cdp.send('Runtime.terminateExecution')).catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 3000).unref())
+    ])));
+  } catch (e) {
+    // The session vanished while the call was running.
+  }
+}
+
 async function callTool(params) {
   if (!isPlainObject(params)) {
     throw new RpcError(RPC_ERRORS.INVALID_PARAMS, 'tools/call requires a params object');
@@ -1389,18 +1422,35 @@ async function callTool(params) {
   }
 
   let result;
+  const controller = new AbortController();
+  const limit = toolTimeoutMs(args);
+  let timer;
   try {
-    if (BROWSER_TOOLS.has(name) && !activeBrowsers.has(args.sessionId)) {
-      await initializeBrowser(args.sessionId);
-    }
-    result = await TOOLS[name](args, {});
+    const run = (async () => {
+      if (BROWSER_TOOLS.has(name) && !activeBrowsers.has(args.sessionId)) {
+        await initializeBrowser(args.sessionId);
+      }
+      return TOOLS[name](args, { signal: controller.signal });
+    })();
+    run.catch(() => {}); // a call that outlives its timeout must not become an unhandled rejection
+    const expired = new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new ToolTimeoutError(
+        `Tool ${name} timed out after ${limit} ms; the page was interrupted (set AGENT_BROWSER_TOOL_TIMEOUT_MS to change the limit)`)), limit);
+    });
+    result = await Promise.race([run, expired]);
   } catch (error) {
+    if (error instanceof ToolTimeoutError) {
+      controller.abort();
+      await recoverAfterTimeout(name, args);
+    }
     // MCP: failures inside a tool are results flagged isError, so the model sees them.
     console.error(`[agent_browser] Tool ${name} failed:`, error && error.message);
     return {
       content: [{ type: 'text', text: (error && error.message) || String(error) }],
       isError: true
     };
+  } finally {
+    clearTimeout(timer);
   }
   const text = JSON.stringify(result === undefined ? null : result, null, 2);
   const response = { content: [{ type: 'text', text }] };
@@ -1538,6 +1588,8 @@ function startStdioServer() {
     if (shuttingDown) return;
     shuttingDown = true;
     console.error('[agent_browser] Shutting down...');
+    // A wedged browser must not keep the process (and its Chromium) alive forever.
+    setTimeout(() => process.exit(code), SHUTDOWN_WATCHDOG_MS);
     await closeAllBrowsers();
     process.exit(code);
   }
@@ -1545,8 +1597,12 @@ function startStdioServer() {
   process.stdin.on('data', (chunk) => decoder.push(chunk));
   process.stdin.on('end', () => {
     decoder.end();
-    // Answer everything already received, then release the browsers.
-    enqueue(() => shutdown(0));
+    // Answer everything already received, then release the browsers. A call
+    // stuck in the queue only delays the shutdown by the grace period.
+    const graceMs = Number(process.env.AGENT_BROWSER_SHUTDOWN_GRACE_MS) || 30000;
+    const drained = enqueue(async () => {});
+    const grace = new Promise((resolve) => setTimeout(resolve, graceMs).unref());
+    Promise.race([drained, grace]).then(() => shutdown(0));
   });
   process.on('SIGINT', () => shutdown(0));
   process.on('SIGTERM', () => shutdown(0));

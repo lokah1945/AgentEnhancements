@@ -11,6 +11,7 @@ const {
   cubicBezierPoint,
   fittsMovementTime,
   easeInOutSine,
+  easeInOutSinePosition,
   getRandomInt,
   sleep,
   trackedRandom,
@@ -175,7 +176,8 @@ async function humanMove(cdp, target, options = {}) {
     { name: 'approach', points: [end] },
     ...(doOvershoot ? [
       { name: 'overshoot', points: [overshootTarget] },
-      ...correctionSteps.map((pt, i) => ({ name: `correction${i + 1}`, points: [pt] }))
+      ...correctionSteps.map((pt, i) => ({ name: `correction${i + 1}`, points: [pt] })),
+      { name: 'settle', points: [end] }
     ] : [])
   ];
 
@@ -194,12 +196,15 @@ async function humanMove(cdp, target, options = {}) {
 
     for (let i = 1; i <= phaseSteps; i++) {
       const t = i / phaseSteps;
-      const easedT = easeInOutSine(t);
+      // Position follows the monotonic ease; the bell-shaped profile only drives timing.
+      const easedT = easeInOutSinePosition(t);
       const point = cubicBezierPoint(easedT, phaseStart, p1p, p2p, phaseEnd);
 
       // Add hand tremor (Gaussian jitter per step)
-      const jitterX = gaussianRandom(0, jitterStd);
-      const jitterY = gaussianRandom(0, jitterStd);
+      // The last step of the last phase lands exactly on the target.
+      const landing = i === phaseSteps && phase === phases[phases.length - 1];
+      const jitterX = landing ? 0 : gaussianRandom(0, jitterStd);
+      const jitterY = landing ? 0 : gaussianRandom(0, jitterStd);
 
       const finalX = clamp(Math.round(point.x + jitterX), 0, viewportSize.width);
       const finalY = clamp(Math.round(point.y + jitterY), 0, viewportSize.height);
@@ -293,9 +298,9 @@ async function humanClick(cdp, options = {}) {
  * @returns {Promise<{finalPos:{x:number,y:number}}>}
  */
 async function humanHover(cdp, target, options = {}) {
-  const { duration = 1000, persona = {}, currentPos } = options;
+  const { duration = 1000, persona = {}, currentPos, viewportSize = { width: 1920, height: 1080 } } = options;
 
-  const moveResult = await humanMove(cdp, target, { persona, currentPos });
+  const moveResult = await humanMove(cdp, target, { persona, currentPos, viewportSize });
 
   // Settle - small micro-movements
   const settleSteps = 3;
@@ -304,8 +309,8 @@ async function humanHover(cdp, target, options = {}) {
     const jitterX = gaussianRandom(0, 0.5);
     const jitterY = gaussianRandom(0, 0.5);
     currentMousePos = {
-      x: clamp(Math.round(currentMousePos.x + jitterX), 0, 1920),
-      y: clamp(Math.round(currentMousePos.y + jitterY), 0, 1080)
+      x: clamp(Math.round(currentMousePos.x + jitterX), 0, viewportSize.width),
+      y: clamp(Math.round(currentMousePos.y + jitterY), 0, viewportSize.height)
     };
     await cdp.send('Input.dispatchMouseEvent', {
       type: 'mouseMoved',
@@ -330,10 +335,10 @@ async function humanHover(cdp, target, options = {}) {
  * @returns {Promise<{finalPos:{x:number,y:number}}>}
  */
 async function humanDragDrop(cdp, source, target, options = {}) {
-  const { persona = {}, currentPos } = options;
+  const { persona = {}, currentPos, viewportSize = { width: 1920, height: 1080 } } = options;
 
   // Move to source
-  const moveToSource = await humanMove(cdp, source, { persona, currentPos });
+  const moveToSource = await humanMove(cdp, source, { persona, currentPos, viewportSize });
 
   // Mouse down
   await cdp.send('Input.dispatchMouseEvent', {
@@ -348,7 +353,7 @@ async function humanDragDrop(cdp, source, target, options = {}) {
   await sleep(getRandomInt(100, 200));
 
   // Drag to target
-  const moveToTarget = await humanMove(cdp, target, { persona, currentPos: moveToSource.finalPos });
+  const moveToTarget = await humanMove(cdp, target, { persona, currentPos: moveToSource.finalPos, viewportSize });
 
   await sleep(getRandomInt(50, 150));
 

@@ -12,6 +12,55 @@ const crypto = require('crypto');
 const STATE_ROOT = process.env.AGENT_ENHANCEMENTS_STATE_DIR || path.resolve(__dirname, '../../../.agentenhancements');
 const DEFAULT_PROFILE_ROOT = path.join(STATE_ROOT, 'cache', 'browser', 'profiles');
 
+/** Orphan cleanup leaves directories younger than this alone (another process may be creating them). */
+const ORPHAN_MIN_AGE_MS = 60 * 1000;
+const MAX_VIEWPORT_DIMENSION = 16384;
+
+/**
+ * Sessions keyed by id. A prototype-less object, so ids such as "constructor",
+ * "__proto__" or "toString" are plain keys and never resolve to inherited members.
+ */
+function toSessionStore(source) {
+  return Object.assign(Object.create(null), source || {});
+}
+
+/**
+ * Reject locale, timezone and viewport values that would make the session
+ * impossible to launch later (Playwright and Chromium refuse them at launch).
+ */
+function validateSessionConfig({ viewport, locale, timezone } = {}) {
+  if (timezone !== undefined && timezone !== null) {
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: String(timezone) });
+    } catch (e) {
+      throw new Error(`Invalid timezone: ${timezone}`);
+    }
+  }
+  if (locale !== undefined && locale !== null) {
+    let canonical;
+    try {
+      canonical = Intl.getCanonicalLocales(String(locale));
+    } catch (e) {
+      throw new Error(`Invalid locale: ${locale}`);
+    }
+    if (canonical.length !== 1) throw new Error(`Invalid locale: ${locale}`);
+  }
+  if (viewport !== undefined && viewport !== null) {
+    if (typeof viewport !== 'object' || Array.isArray(viewport)) throw new Error('Invalid viewport: expected an object');
+    for (const name of ['width', 'height']) {
+      const value = viewport[name];
+      if (value === undefined) continue;
+      if (!Number.isInteger(value) || value < 1 || value > MAX_VIEWPORT_DIMENSION) {
+        throw new Error(`Invalid viewport ${name}: expected an integer between 1 and ${MAX_VIEWPORT_DIMENSION}`);
+      }
+    }
+    if (viewport.deviceScaleFactor !== undefined &&
+        !(Number.isFinite(viewport.deviceScaleFactor) && viewport.deviceScaleFactor > 0 && viewport.deviceScaleFactor <= 8)) {
+      throw new Error('Invalid viewport deviceScaleFactor: expected a number greater than 0 and at most 8');
+    }
+  }
+}
+
 class SessionManager {
   constructor(options = {}) {
     this.profileRoot = options.profileRoot || DEFAULT_PROFILE_ROOT;
@@ -29,7 +78,7 @@ class SessionManager {
   }
 
   loadSessionsIndex() {
-    return this.readSessionsIndex() || {};
+    return toSessionStore(this.readSessionsIndex());
   }
 
   /** Parsed sessions.json, or null when it is missing or unreadable. */
@@ -53,7 +102,7 @@ class SessionManager {
    */
   refresh() {
     const onDisk = this.readSessionsIndex();
-    if (onDisk) this.sessions = onDisk;
+    if (onDisk) this.sessions = toSessionStore(onDisk);
     return this.sessions;
   }
 
@@ -93,6 +142,7 @@ class SessionManager {
     const persistent = config.persistent !== false;
 
     const profilePath = this.getProfilePath(sessionId);
+    validateSessionConfig(config);
     this.refresh();
     if (this.sessions[sessionId]) {
       throw new Error(`Session already exists: ${sessionId}`);
@@ -230,12 +280,19 @@ class SessionManager {
   }
 
   /**
-   * Extract cookies using CDP Network.getCookies
+   * Extract every cookie of the browser context. Network.getCookies only
+   * returns the cookies that apply to the current page URL (none on
+   * about:blank), so the context-wide Storage.getCookies is used first.
    */
   async extractCookiesCDP(cdpRouter, sessionId) {
     try {
       const cdp = await cdpRouter.getPageCDP(sessionId, 'default');
-      const result = await cdp.send('Network.getCookies');
+      let result;
+      try {
+        result = await cdp.send('Storage.getCookies');
+      } catch (e) {
+        result = await cdp.send('Network.getAllCookies');
+      }
       return {
         cookies: result.cookies || [],
         count: (result.cookies || []).length
@@ -247,57 +304,44 @@ class SessionManager {
   }
 
   /**
-   * Extract localStorage and sessionStorage using CDP Storage.getStorageKeys and Storage.getStorageEntries
+   * Extract localStorage and sessionStorage of the origins the open tabs have
+   * loaded, using the DOMStorage domain. IndexedDB is not exported.
    */
   async extractStorageCDP(cdpRouter, sessionId) {
     try {
-      const cdp = await cdpRouter.getPageCDP(sessionId, 'default');
-
-      // Get all origins
-      const originsResult = await cdp.send('Storage.getStorageKeys');
-      const origins = originsResult.storageKeys || [];
-
+      const session = cdpRouter.getSession(sessionId);
       const localStorage = {};
       const sessionStorage = {};
-      const indexedDB = {};
-
-      for (const origin of origins) {
+      const origins = [];
+      const seen = new Set();
+      for (const page of cdpRouter.listOpenPages(session)) {
+        let origin;
         try {
-          // Get localStorage entries
-          const lsResult = await cdp.send('Storage.getStorageEntries', {
-            storageId: { storageType: 'local_storage', securityOrigin: origin.securityOrigin }
-          });
-          if (lsResult.entries && lsResult.entries.length > 0) {
-            localStorage[origin.securityOrigin] = lsResult.entries.reduce((acc, e) => {
-              acc[e.key] = e.value;
-              return acc;
-            }, {});
-          }
-
-          // Get sessionStorage entries
-          const ssResult = await cdp.send('Storage.getStorageEntries', {
-            storageId: { storageType: 'session_storage', securityOrigin: origin.securityOrigin }
-          });
-          if (ssResult.entries && ssResult.entries.length > 0) {
-            sessionStorage[origin.securityOrigin] = ssResult.entries.reduce((acc, e) => {
-              acc[e.key] = e.value;
-              return acc;
-            }, {});
-          }
-
-          // Get IndexedDB (just metadata for now)
-          const idbResult = await cdp.send('Storage.getStorageEntries', {
-            storageId: { storageType: 'indexed_db', securityOrigin: origin.securityOrigin }
-          });
-          if (idbResult.entries && idbResult.entries.length > 0) {
-            indexedDB[origin.securityOrigin] = idbResult.entries.length + ' entries';
+          const url = new URL(page.url());
+          if (url.protocol !== 'http:' && url.protocol !== 'https:') continue;
+          origin = url.origin;
+        } catch (e) {
+          continue;
+        }
+        if (seen.has(origin)) continue;
+        seen.add(origin);
+        origins.push(origin);
+        try {
+          const cdp = await cdpRouter.getPageCDP(sessionId, cdpRouter.getPageId(page));
+          await cdp.send('DOMStorage.enable');
+          for (const [isLocalStorage, target] of [[true, localStorage], [false, sessionStorage]]) {
+            const result = await cdp.send('DOMStorage.getDOMStorageItems', {
+              storageId: { securityOrigin: origin, isLocalStorage }
+            });
+            if (result.entries && result.entries.length > 0) {
+              target[origin] = Object.fromEntries(result.entries.map(([key, value]) => [key, value]));
+            }
           }
         } catch (e) {
-          // Some origins may not have all storage types
+          // This origin's storage is unavailable; the others are still exported.
         }
       }
-
-      return { localStorage, sessionStorage, indexedDB, origins: origins.map(o => o.securityOrigin) };
+      return { localStorage, sessionStorage, indexedDB: {}, origins };
     } catch (e) {
       console.warn('[SessionManager] CDP storage extraction failed:', e.message);
       return { note: 'Failed to extract storage via CDP', error: e.message };
@@ -326,9 +370,18 @@ class SessionManager {
     return { note: 'History stored in SQLite - use CDP for live access' };
   }
 
+  /**
+   * Recreate a session from a snapshot. Only the session settings (viewport,
+   * locale, timezone, proxy) are restored: cookies and storage in the snapshot
+   * are not applied, because no browser runs for a restored session yet.
+   */
   async restoreSession(snapshot, newSessionId = null) {
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+      throw new Error('snapshot must be an object');
+    }
     const sessionId = newSessionId || this.generateSessionId();
     const profilePath = this.getProfilePath(sessionId);
+    validateSessionConfig(snapshot.metadata || {});
     this.refresh();
     if (this.sessions[sessionId]) {
       throw new Error(`Session already exists: ${sessionId}`);
@@ -345,6 +398,7 @@ class SessionManager {
       viewport: snapshot.metadata?.viewport || { width: 1920, height: 1080 },
       locale: snapshot.metadata?.locale || 'en-US',
       timezone: snapshot.metadata?.timezone || 'America/New_York',
+      proxy: snapshot.metadata?.proxy || null,
       profilePath,
       status: 'restored',
       tabCount: 0,
@@ -385,23 +439,38 @@ class SessionManager {
     }
   }
 
-  cleanupOrphanedProfiles() {
+  /**
+   * Remove profile directories that no session references. Refuses to run when
+   * the sessions index exists but cannot be read (every profile would look
+   * orphaned) and leaves hidden files, non-directories and directories that
+   * were created moments ago (a concurrent createSession may not have written
+   * its index entry yet) alone.
+   */
+  cleanupOrphanedProfiles(options = {}) {
+    const minAgeMs = Number.isFinite(options.minAgeMs) ? options.minAgeMs : ORPHAN_MIN_AGE_MS;
+    if (fs.existsSync(this.sessionsIndex) || this.isSymlink(this.sessionsIndex)) {
+      if (!this.readSessionsIndex()) {
+        throw new Error('Refusing to clean profiles: the sessions index is unreadable or malformed');
+      }
+    }
     this.refresh();
     try {
       const dirs = fs.readdirSync(this.profileRoot);
       let cleaned = 0;
+      const now = Date.now();
 
       for (const dir of dirs) {
-        if (dir === 'sessions.json') continue;
+        if (dir === 'sessions.json' || dir.startsWith('.')) continue;
+        if (this.sessions[dir]) continue;
         const fullPath = path.join(this.profileRoot, dir);
-        if (!this.sessions[dir]) {
-          try {
-            fs.rmSync(fullPath, { recursive: true, force: true });
-            cleaned++;
-            console.error(`[SessionManager] Cleaned orphaned profile: ${dir}`);
-          } catch (e) {
-            console.warn(`[SessionManager] Failed to clean ${dir}:`, e.message);
-          }
+        try {
+          const stat = fs.lstatSync(fullPath);
+          if (!stat.isDirectory() || now - stat.mtimeMs < minAgeMs) continue;
+          fs.rmSync(fullPath, { recursive: true, force: true });
+          cleaned++;
+          console.error(`[SessionManager] Cleaned orphaned profile: ${dir}`);
+        } catch (e) {
+          console.warn(`[SessionManager] Failed to clean ${dir}:`, e.message);
         }
       }
 
@@ -411,6 +480,14 @@ class SessionManager {
       return { error: e.message };
     }
   }
+
+  isSymlink(file) {
+    try {
+      return fs.lstatSync(file).isSymbolicLink();
+    } catch (e) {
+      return false;
+    }
+  }
 }
 
-module.exports = { SessionManager, DEFAULT_PROFILE_ROOT };
+module.exports = { SessionManager, DEFAULT_PROFILE_ROOT, validateSessionConfig };

@@ -2254,7 +2254,6 @@ case "$AGENT" in
         exit 1
         ;;
 esac
-
 EOF
     chmod +x "$UNIFIED_DIR/launch-agent.sh"
 
@@ -2703,7 +2702,6 @@ def main():
 
 if __name__ == "__main__":
     main()
-
 EOF
     chmod +x "$UNIFIED_DIR/scripts/memory.py"
 

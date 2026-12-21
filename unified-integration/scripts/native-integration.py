@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -22,7 +23,7 @@ import tomlkit
 import yaml
 
 from api_config import BUILTINS, initialize
-from native_config import managed_integration_path, read_json, write, write_json
+from native_config import ConfigChanged, managed_integration_path, read_json, write, write_json
 from native_hermes import host_selection_path, install_hermes
 
 EXTRA_COMMANDS = {"hermes": "hermes"}
@@ -181,37 +182,63 @@ def merge_servers(existing: dict, block: dict) -> None:
         existing[name] = merged
 
 
+def env_dir(name: str, default: Path, *, absolute: bool = False) -> Path:
+    """An empty variable is unset; XDG-style variables must be absolute.
+
+    Path("") is "." and would silently write host config into the cwd.
+    """
+    value = os.environ.get(name)
+    if not value or (absolute and not Path(value).is_absolute()):
+        return default
+    return Path(value)
+
+
+_JSONC_TOKEN = re.compile(r'"(?:[^"\\\n]|\\.)*"|(//|/\*)')
+
+
+def has_jsonc_comments(text: str) -> bool:
+    """True when // or /* appears outside a JSON string."""
+    return any(m.group(1) for m in _JSONC_TOKEN.finditer(text))
+
+
+def update_json(path: Path, edit, attempts: int = 3) -> None:
+    """Read, edit and write a JSON file, retrying if an agent rewrote it meanwhile."""
+    for attempt in range(attempts):
+        doc = read_json(path)
+        edit(doc)
+        try:
+            write_json(path, doc)
+            return
+        except ConfigChanged:
+            if attempt == attempts - 1:
+                raise
+
+
 def install(agent: str, *, mcp_only: bool = False, profiles: list[str] | None = None) -> None:
     """Install one existing supported agent using its native configuration."""
     home = Path.home()
     block = mcp_block()
     if agent == "claude-code":
-        config_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR", home / ".claude"))
+        config_dir = env_dir("CLAUDE_CONFIG_DIR", home / ".claude")
         if not mcp_only:
             path = config_dir / "settings.json"
-            doc = read_json(path)
-            merge_hooks(doc, agent)
-            write_json(path, doc)
+            update_json(path, lambda doc: merge_hooks(doc, agent))
         # User-scope MCP is in ~/.claude.json, not ~/.claude/mcp.json.
         path = (
             config_dir / ".claude.json"
             if os.environ.get("CLAUDE_CONFIG_DIR")
             else home / ".claude.json"
         )
-        doc = read_json(path)
-        merge_servers(doc.setdefault("mcpServers", {}), block)
-        write_json(path, doc)
+        update_json(path, lambda doc: merge_servers(doc.setdefault("mcpServers", {}), block))
     elif agent == "codex":
-        config_dir = Path(os.environ.get("CODEX_HOME", home / ".codex"))
+        config_dir = env_dir("CODEX_HOME", home / ".codex")
         path = config_dir / "config.toml"
         doc = tomlkit.parse(path.read_text()) if path.exists() else tomlkit.document()
         merge_servers(doc.setdefault("mcp_servers", {}), block)
         write(path, tomlkit.dumps(doc))
         if not mcp_only:
             path = config_dir / "hooks.json"
-            hooks = read_json(path)
-            merge_hooks(hooks, agent)
-            write_json(path, hooks)
+            update_json(path, lambda hooks: merge_hooks(hooks, agent))
     elif agent == "opencode":
         # Never replace a working V1 config with a V2-only document.
         executable = shutil.which("opencode")
@@ -220,9 +247,7 @@ def install(agent: str, *, mcp_only: bool = False, profiles: list[str] | None = 
                                      text=True, timeout=10)
             if version.returncode or not version.stdout.strip().removeprefix("opencode v").startswith("2."):
                 raise ValueError("OpenCode 2 is required; upgrade the CLI before installing its adapter")
-        config_dir = (
-            Path(os.environ.get("XDG_CONFIG_HOME", home / ".config")) / "opencode"
-        )
+        config_dir = env_dir("XDG_CONFIG_HOME", home / ".config", absolute=True) / "opencode"
         # Edit the existing JSONC file if present: a sibling JSON file can
         # otherwise be shadowed by a user's higher-precedence JSONC config.
         path = config_dir / "opencode.jsonc"
@@ -266,7 +291,10 @@ def install(agent: str, *, mcp_only: bool = False, profiles: list[str] | None = 
         if not mcp_only:
             # Use the curated set natively, plus prompt-time routing for the
             # full index, avoiding thousands of skill descriptions per call.
-            old = doc.get("skills", [])
+            for key in ("instructions", "plugins"):
+                if not isinstance(doc.get(key, []), list):
+                    raise ValueError(f"{key} must be a list: {path}")
+            old = doc.get("skills")
             if isinstance(old, list):
                 doc["skills"] = [p for p in old if not managed_integration_path(p, "skills", "by-category")]
             instructions = doc.setdefault("instructions", [])
@@ -286,8 +314,8 @@ def install(agent: str, *, mcp_only: bool = False, profiles: list[str] | None = 
         # Audit AE-15: JSON serialization drops user comments from JSONC
         # files. The untouched original is preserved in the 0600 backup;
         # say so instead of letting the change pass silently.
-        if path.suffix == ".jsonc" and (
-            "//" in original_text or "/*" in original_text
+        if path.suffix == ".jsonc" and has_jsonc_comments(original_text) and (
+            path.read_text(encoding="utf-8") != original_text
         ):
             print(
                 f"[native] opencode: note - comments in {path.name} were "

@@ -318,7 +318,11 @@ class CDPRouter {
         await page.close();
       } catch (e) {}
       // Playwright appends its call log to navigation errors; the first paragraph says what failed.
-      if (error && typeof error.message === 'string') error.message = error.message.split(/\n\s*Call log:/)[0].trim();
+      if (error && typeof error.message === 'string') {
+        const lines = error.message.split('\n');
+        const callLog = lines.findIndex((line) => line.trimStart().startsWith('Call log:'));
+        if (callLog >= 0) error.message = lines.slice(0, callLog).join('\n').trim() || 'Page setup failed';
+      }
       throw error;
     }
   }

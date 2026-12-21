@@ -120,6 +120,9 @@ const TOOLS = {
  * is not running launches it first. Session lifecycle, capture bookkeeping and
  * persona tools never launch Chromium.
  */
+// Dispatch goes through a Map so a tool name can only reach a registered handler.
+const TOOL_HANDLERS = new Map(Object.entries(TOOLS));
+
 const BROWSER_TOOLS = new Set([
   'navigate', 'go_back', 'go_forward', 'reload', 'get_current_url',
   'tab_new', 'tab_switch', 'tab_close', 'tab_list', 'tab_get',
@@ -1379,13 +1382,17 @@ const DEFAULT_TOOL_TIMEOUT_MS = 120000;
 const SHUTDOWN_WATCHDOG_MS = 20000;
 
 /** Per-call time limit (AGENT_BROWSER_TOOL_TIMEOUT_MS), longer when the call asks for a longer navigation timeout. */
+const MAX_TOOL_TIMEOUT_MS = 30 * 60 * 1000;
+
 function toolTimeoutMs(args) {
   const configured = Number(process.env.AGENT_BROWSER_TOOL_TIMEOUT_MS);
   let limit = Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_TOOL_TIMEOUT_MS;
   if (isPlainObject(args) && Number.isFinite(args.timeout) && args.timeout > 0) {
     limit = Math.max(limit, args.timeout + 10000);
   }
-  return limit;
+  // setTimeout treats delays above 2^31-1 ms as 1 ms, and an unbounded
+  // caller-supplied value would pin the queue; cap it.
+  return Math.min(limit, MAX_TOOL_TIMEOUT_MS);
 }
 
 class ToolTimeoutError extends Error {}
@@ -1412,7 +1419,7 @@ async function callTool(params) {
     throw new RpcError(RPC_ERRORS.INVALID_PARAMS, 'tools/call requires a params object');
   }
   const { name } = params;
-  if (typeof name !== 'string' || !Object.prototype.hasOwnProperty.call(TOOLS, name)) {
+  if (typeof name !== 'string' || !TOOL_HANDLERS.has(name)) {
     throw new RpcError(RPC_ERRORS.INVALID_PARAMS, `Unknown tool: ${name}`);
   }
   const args = params.arguments === undefined || params.arguments === null ? {} : params.arguments;
@@ -1430,7 +1437,7 @@ async function callTool(params) {
       if (BROWSER_TOOLS.has(name) && !activeBrowsers.has(args.sessionId)) {
         await initializeBrowser(args.sessionId);
       }
-      return TOOLS[name](args, { signal: controller.signal });
+      return TOOL_HANDLERS.get(name)(args, { signal: controller.signal });
     })();
     run.catch(() => {}); // a call that outlives its timeout must not become an unhandled rejection
     const expired = new Promise((resolve, reject) => {
@@ -1776,6 +1783,7 @@ module.exports = {
   TOOLS,
   TOOL_SCHEMAS,
   BROWSER_TOOLS,
+  toolTimeoutMs,
   SUPPORTED_PROTOCOL_VERSIONS,
   startStdioServer,
   startHttpServer,

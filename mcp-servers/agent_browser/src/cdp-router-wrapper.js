@@ -35,7 +35,9 @@ function setBrowserLauncher(launcher) {
  */
 function sanitizeLaunchError(error) {
   const message = String((error && error.message) || error);
-  const trimmed = message.split(/\n\s*Call log:/)[0].trim();
+  const lines = message.split('\n');
+  const callLog = lines.findIndex((line) => line.trimStart().startsWith('Call log:'));
+  const trimmed = callLog >= 0 ? lines.slice(0, callLog).join('\n').trim() : message;
   if (trimmed === message) return error instanceof Error ? error : new Error(message);
   return new Error(trimmed || 'Browser launch failed');
 }

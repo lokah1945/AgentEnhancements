@@ -390,3 +390,10 @@ test('real Chromium: tab leak, console capture, extract errors, cookies and hang
     await new Promise((resolve) => site.close(resolve));
   }
 });
+
+test('tool timeout is capped so huge caller timeouts cannot overflow setTimeout', () => {
+  const { toolTimeoutMs } = require('../index');
+  const limit = toolTimeoutMs({ timeout: 2 ** 40 });
+  assert.ok(limit > 0 && limit <= 30 * 60 * 1000, `limit ${limit}`);
+  assert.ok(toolTimeoutMs({ timeout: 60000 }) >= 70000);
+});

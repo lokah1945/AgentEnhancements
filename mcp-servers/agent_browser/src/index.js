@@ -1430,7 +1430,8 @@ async function callTool(params) {
 
   let result;
   const controller = new AbortController();
-  const limit = toolTimeoutMs(args);
+  let limit = toolTimeoutMs(args);
+  if (!(limit > 0 && limit <= MAX_TOOL_TIMEOUT_MS)) limit = MAX_TOOL_TIMEOUT_MS;
   let timer;
   try {
     const run = (async () => {

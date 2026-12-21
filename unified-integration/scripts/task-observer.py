@@ -36,6 +36,7 @@ Conventions:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as _dt
 import json
 import os
@@ -152,15 +153,51 @@ def _read_frontmatter(path: Path) -> Dict[str, str]:
             break
         if ":" in line and not line.startswith((" ", "\t")):
             key, _, value = line.partition(":")
-            out[key.strip()] = value.strip().strip('"').strip("'")
+            out[key.strip()] = _frontmatter_value(value)
     return out
+
+
+def _frontmatter_value(raw: str) -> str:
+    """Scalar value without quotes or a trailing ``# comment``.
+
+    The SKILL.md template and new-observation.sh both allow
+    ``status: open   # open | actioned ...``; a reader that keeps the
+    comment never sees status == "open" and hides the entry.
+    """
+    value = raw.strip()
+    if value.startswith("#"):
+        return ""
+    if value[:1] in ('"', "'"):
+        quote = value[0]
+        i = 1
+        while i < len(value):
+            if quote == '"' and value[i] == "\\":
+                i += 2
+                continue
+            if value[i] == quote:
+                return value[1:i]
+            i += 1
+        return value.strip('"').strip("'")
+    value = re.split(r"\s+#", value, maxsplit=1)[0].strip()
+    return value.strip('"').strip("'")
+
+
+def _read_text_safe(path: Path, default: str = "") -> str:
+    """Best-effort text read: never raises on unreadable/non-UTF8 files."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):
+        return default
 
 
 def _open_entries(root: Path) -> List[Path]:
     d = log_dir(root)
     if not d.is_dir():
         return []
-    return sorted(p for p in d.glob("[0-9]*.md") if p.is_file())
+    try:
+        return sorted(p for p in d.glob("[0-9]*.md") if p.is_file())
+    except OSError:
+        return []
 
 
 def status(root: Path) -> Dict[str, Any]:
@@ -190,7 +227,7 @@ def status(root: Path) -> Dict[str, Any]:
     info["unreadable_entries"] = unreadable
     last_review = state_dir(root) / "last-review-date.txt"
     info["last_review"] = (
-        last_review.read_text().strip()
+        (_read_text_safe(last_review, "unknown").strip() or "unknown")
         if last_review.is_file()
         else "never"
     )
@@ -296,34 +333,67 @@ def bootstrap_context(root: Path, agent: str) -> str:
         + ", CC-BY-4.0, rebelytics/one-skill-to-rule-them-all).",
         f"Observation workspace: {root}",
         "Log observations when evidence exists, via:",
-        f"python3 {Path(__file__)} log --workspace \"{root}\" "
+        f"python3 {shlex.quote(str(Path(__file__).resolve()))} log "
+        f"--workspace {shlex.quote(str(root))} "
         "--title <t> --issue <t> --principle <t>"
         " [--skill <name> ...] [--improvement <t>]",
         f"Open observations: {info['open_observations']}; "
         f"last review: {info['last_review']}.",
     ]
     # Surface a bounded list of open targets so a next session can find them.
+    # Newest first: ids are zero-padded ascending, so the tail is newest.
     shown = 0
-    for entry in _open_entries(root):
-        if shown >= 5:
-            lines.append("(older entries omitted; see the full log)")
-            break
+    omitted = 0
+    for entry in reversed(_open_entries(root)):
         try:
             fm = _read_frontmatter(entry)
         except OSError:
             continue
         if fm.get("status", "open") != "open":
             continue
+        if shown >= 5:
+            omitted += 1
+            continue
         title = fm.get("title", "") or entry.name
         skill = fm.get("skill", "") or "-"
         lines.append(f"- {entry.stem}: {title} (skill: {skill})")
         shown += 1
+    if omitted:
+        lines.append(
+            f"({omitted} older open entries omitted; see the full log)"
+        )
     return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
 # Stop-event backstop (upstream "Deliverable-event flush")
 # ---------------------------------------------------------------------------
+
+_CHECKPOINT_MAX_BYTES = 256 * 1024
+_CHECKPOINT_KEEP_LINES = 500
+
+
+def _append_checkpoint(path: Path, line: str) -> None:
+    """Append one checkpoint line (one per Stop event) and trim the log to
+    its newest lines when it exceeds a size cap so it cannot grow without
+    bound. The trim goes through a unique temp file so concurrent sessions
+    never share a partial file."""
+    size = path.stat().st_size if path.is_file() else 0
+    if size > _CHECKPOINT_MAX_BYTES:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        kept = text.splitlines(True)[-_CHECKPOINT_KEEP_LINES:]
+        fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("".join(kept))
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(line)
+
 
 def stop_backstop(root: Path, session_label: str) -> str:
     """Flush/checkpoint duty at session Stop, mirroring the upstream
@@ -355,8 +425,7 @@ def stop_backstop(root: Path, session_label: str) -> str:
             "pending-observations-unknown; log any unwritten evidence now "
             "(upstream: deliverable-event flush at work-unit end)\n"
         )
-        with open(state / "checkpoints.log", "a", encoding="utf-8") as fh:
-            fh.write(line[:500])
+        _append_checkpoint(state / "checkpoints.log", line[:500])
     except OSError:
         return ""  # advisory by contract
     return ""
@@ -427,15 +496,20 @@ def log_observation(
         f"**Principle:** {principle}\n"
     )[:MAX_OBSERVATION_BODY]
 
+    dropped: List[str] = []
+
     def _safe_list(items):
         # Redact each item, then keep only single-token names: a list
         # entry carrying ':' or quotes would produce invalid YAML that
-        # the upstream scan flags (and the helper refuses).
+        # the upstream scan flags (and the helper refuses). Rejected
+        # names are reported to the caller, never dropped silently.
         out = []
         for item in items or []:
             cleaned = redact(str(item).strip())
             if cleaned and _SAFE_NAME.fullmatch(cleaned):
                 out.append(cleaned)
+            elif str(item).strip():
+                dropped.append(cleaned[:80])
         return out
 
     fm_lines = [
@@ -467,6 +541,11 @@ def log_observation(
         body_text,
     ]
     body = "\n".join(fm_lines) + "\n"
+    warning = (
+        "; warning: ignored invalid skill name(s) (single token of "
+        "letters, digits, '.', '_', '-' only): " + ", ".join(dropped)
+        if dropped else ""
+    )
 
     spec_path = ""
     try:
@@ -496,7 +575,7 @@ def log_observation(
         if proc.returncode != 0:
             return f"helper refused: {proc.stderr.strip()[:500]}"
         created = proc.stdout.strip()
-        return f"observation written: {created}"
+        return f"observation written: {created}{warning}"
     finally:
         if spec_path:
             os.unlink(spec_path)
@@ -709,7 +788,7 @@ def stage_candidate(
     # Date-independent key: repeated `ae --learning` runs must refresh the
     # candidate tree without multiplying ledger records.
     key = entry.split(" ", 2)[2].strip()
-    existing = ledger.read_text(encoding="utf-8").splitlines() if ledger.is_file() else []
+    existing = _read_text_safe(ledger).splitlines() if ledger.is_file() else []
     if any(key in line for line in existing):
         return (f"staged: {stage} (diff: {diff_file}); nothing installed; "
                 "ledger unchanged (duplicate)")
@@ -737,7 +816,7 @@ def review(root: Path) -> Dict[str, Any]:
     if pending.is_file():
         staged = [
             line.strip("- \n")
-            for line in pending.read_text().splitlines()
+            for line in _read_text_safe(pending).splitlines()
             if line.strip()
         ]
     return {

@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sys
 import threading
 import time
@@ -65,16 +66,31 @@ def external_fingerprint(settings: dict, config: dict) -> str:
     return hashlib.sha256(json.dumps([settings, env], sort_keys=True).encode()).hexdigest()
 
 
+def _state_visible(name: str, config: dict) -> bool:
+    """server_state()["visible"], where a broken entry is simply not visible.
+
+    One unreadable launch path (ENAMETOOLONG, EACCES) in an optional external
+    entry must not take down the whole gateway.
+    """
+    try:
+        return bool(server_state(name, config)["visible"])
+    except Exception:  # noqa: BLE001 - treat any failure as "not ready"
+        return False
+
+
 def external_launch_current(name: str, fingerprint: str, config: dict) -> bool:
     """Require both current readiness and a matching launch configuration."""
-    settings = config.get("mcp", {}).get(name)
-    return bool(settings and server_state(name, config)["visible"]
-                and external_fingerprint(settings, config) == fingerprint)
+    try:
+        settings = config.get("mcp", {}).get(name)
+        return bool(settings and _state_visible(name, config)
+                    and external_fingerprint(settings, config) == fingerprint)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def slim_schema(definition: types.Tool) -> types.Tool:
     """Remove redundant schema annotations without changing validation data."""
-    doc = definition.model_dump(mode="json", exclude_none=True)
+    doc = definition.model_dump(mode="json", by_alias=True, exclude_none=True)
     schema = doc.get("inputSchema")
     if isinstance(schema, dict):
         # FastMCP repeats each parameter name as a title. Nested objects can
@@ -147,66 +163,120 @@ class External:
                 return
             with open(os.devnull, "w") as errors:
                 async with stdio_client(params, errlog=errors) as (reader, writer):
-                    async with ClientSession(
-                        reader, writer, read_timeout_seconds=timedelta(seconds=90)
-                    ) as session:
-                        await session.initialize()
+                    inflight: set[asyncio.Task] = set()
+                    holder: dict[str, Any] = {}
+
+                    async def list_all(active) -> list[types.Tool]:
+                        found: list[types.Tool] = []
                         cursor = None
                         for _ in range(100):
-                            page = await session.list_tools(cursor=cursor)
-                            self.tools.extend(page.tools)
+                            page = await active.list_tools(cursor=cursor)
+                            found.extend(page.tools)
                             cursor = page.nextCursor
                             if not cursor:
-                                break
-                        else:
-                            raise ValueError("too many tools pages")
+                                return found
+                        raise ValueError("too many tools pages")
+
+                    async def relist() -> None:
+                        try:
+                            self.tools = await list_all(holder["session"])
+                        except Exception:  # noqa: BLE001 - keep the previous list
+                            pass
+
+                    async def on_message(message) -> None:
+                        # Must not await a request here: this runs in the
+                        # session's receive loop. Re-list from a separate task.
+                        root = getattr(message, "root", None)
+                        if (isinstance(root, types.ToolListChangedNotification)
+                                and "session" in holder):
+                            task = asyncio.create_task(relist())
+                            inflight.add(task)
+                            task.add_done_callback(inflight.discard)
+
+                    async with ClientSession(
+                        reader, writer, read_timeout_seconds=timedelta(seconds=90),
+                        message_handler=on_message,
+                    ) as session:
+                        holder["session"] = session
+                        await session.initialize()
+                        self.tools.extend(await list_all(session))
                         self.ready.set()
-                        while True:
-                            item = await self.queue.get()
-                            if item is None:
-                                break
-                            tool, arguments, result = item
-                            if result.done():
-                                continue
-                            if not external_launch_current(
-                                self.name, self.fingerprint, read_config()[0],
-                            ):
-                                result.set_result(failed(
-                                    "External MCP configuration or credentials changed."
-                                ))
-                                continue
+                        broken = False
+
+                        async def dispatch(tool: str, arguments: dict, result) -> None:
+                            """One call; a failure of the connection ends the worker."""
+                            nonlocal broken
                             try:
                                 response = await session.call_tool(tool, arguments)
+                            except asyncio.CancelledError:
+                                raise
                             except McpError as exc:
-                                # A JSON-RPC error response (unknown tool,
-                                # invalid params) leaves the connection usable.
-                                # The SDK also reports its own read timeout as
-                                # an McpError; a slow valid call is not a bad
-                                # request, so do not tell the agent it is one.
-                                if getattr(exc.error, "code", None) == httpx.codes.REQUEST_TIMEOUT:
+                                code = getattr(exc.error, "code", None)
+                                if code == types.CONNECTION_CLOSED:
+                                    # The backend died mid-call; the session is
+                                    # dead, so let refresh() restart the worker.
+                                    broken = True
+                                    message = ("External MCP request failed; verify its "
+                                               "installation and authorization.")
+                                elif code == httpx.codes.REQUEST_TIMEOUT:
+                                    # The SDK reports its own read timeout as an
+                                    # McpError; a slow valid call is not a bad
+                                    # request, so do not tell the agent it is one.
                                     message = (
                                         "External MCP request timed out; the backend "
                                         "may still be processing it."
                                     )
                                 else:
+                                    # A JSON-RPC error response (unknown tool,
+                                    # invalid params) leaves the connection usable.
                                     message = (
                                         "External MCP rejected the request "
                                         "(unknown tool or invalid arguments)."
                                     )
                                 if not result.done():
                                     result.set_result(failed(message))
-                                continue
-                            except Exception:
-                                response = failed(
-                                    "External MCP request failed; verify its installation and authorization."
-                                )
+                            except Exception:  # noqa: BLE001
+                                broken = True
+                                if not result.done():
+                                    result.set_result(failed(
+                                        "External MCP request failed; verify its installation and authorization."
+                                    ))
+                            else:
                                 if not result.done():
                                     result.set_result(response)
-                                raise RuntimeError(
-                                    "external connection unavailable"
-                                ) from None
-                            if not result.done():
-                                result.set_result(response)
+                            finally:
+                                if broken:
+                                    self.queue.put_nowait(None)  # wake the loop
+
+                        try:
+                            while not broken:
+                                item = await self.queue.get()
+                                if item is None:
+                                    break
+                                tool, arguments, result = item
+                                if result.done():
+                                    continue
+                                if not external_launch_current(
+                                    self.name, self.fingerprint, read_config()[0],
+                                ):
+                                    result.set_result(failed(
+                                        "External MCP configuration or credentials changed."
+                                    ))
+                                    continue
+                                # Calls stay serialized (one in flight at a time),
+                                # but cancelling the caller's future cancels the
+                                # call so a hung request frees the slot.
+                                task = asyncio.create_task(dispatch(tool, arguments, result))
+                                inflight.add(task)
+                                task.add_done_callback(inflight.discard)
+                                result.add_done_callback(
+                                    lambda fut, task=task: task.cancel() if fut.cancelled() else None
+                                )
+                                await asyncio.wait({task})
+                        finally:
+                            for task in list(inflight):
+                                task.cancel()
+                            await asyncio.gather(*inflight, return_exceptions=True)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -288,9 +358,12 @@ class Gateway:
         async with self.lock:
             desired = {}
             for name, settings in config.get("mcp", {}).items():
-                if name in BUILTINS or not server_state(name, config)["visible"]:
+                if name in BUILTINS or not _state_visible(name, config):
                     continue
-                desired[name] = external_fingerprint(settings, config)
+                try:
+                    desired[name] = external_fingerprint(settings, config)
+                except Exception:  # noqa: BLE001 - skip an unreadable entry
+                    continue
             for name in list(self.externals):
                 worker = self.externals[name]
                 retry = (
@@ -345,7 +418,7 @@ class Gateway:
                 if not tool_available(name, original.name, config):
                     continue
                 if name not in BUILTINS:
-                    metadata = original.model_dump(mode="json", exclude_none=True)
+                    metadata = original.model_dump(mode="json", by_alias=True, exclude_none=True)
                     if _redact_payload(metadata, config) != metadata:
                         # Do not rewrite a tool's name or validation rules
                         # when its definition contains credential material.
@@ -511,6 +584,13 @@ class Gateway:
                 payload = {}
             if not isinstance(payload, dict):
                 payload = {}
+            if "status" not in payload and not any(
+                    tool.name == "health" for tool in worker.tools):
+                # Most third-party servers have no health tool; an error from
+                # this probe says nothing about a connected backend that
+                # listed its tools, so do not turn it into a permanent
+                # "degraded".
+                return {"status": "ok"}
             payload = _redact_payload(payload, config)
             # Same redaction the call_tool path applies: external
             # MCPs may echo environment values in error text. Only
@@ -584,14 +664,14 @@ class Gateway:
         self.remember_session()
         if name == "ae_health":
             return await self._run_health()
-        config, _ = read_config()
-        entry = self.tools(config).get(name)
-        if not entry:
-            return failed(
-                "Tool is unavailable in the current ui.api.json configuration."
-            )
-        server, original, tool = entry
         try:
+            config, _ = read_config()
+            entry = self.tools(config).get(name)
+            if not entry:
+                return failed(
+                    "Tool is unavailable in the current ui.api.json configuration."
+                )
+            server, original, tool = entry
             if server in self.modules:
                 # Bundled sync tools include blocking IO. Keep the MCP event
                 # loop available for cancellation, list changes and other calls.
@@ -634,7 +714,7 @@ class Gateway:
                 response = await self.externals[server].call(original, arguments)
 
             return types.CallToolResult.model_validate(
-                _redact_payload(response.model_dump(mode="json"), config)
+                _redact_payload(response.model_dump(mode="json", by_alias=True), config)
             )
         except jsonschema.ValidationError:
             return failed("Arguments do not match this tool's currently available schema.")
@@ -650,9 +730,37 @@ class Gateway:
             return False
         return not parent_alive(root, os.getpid())
 
+    async def teardown(self, timeout: float = 5.0) -> None:
+        """Stop external workers and bundled modules' children (bounded, idempotent).
+
+        Bundled modules that start their own subprocesses (task-router) expose
+        an optional ``_shutdown``; it only ran when the module was executed
+        standalone, never when hosted by this gateway.
+        """
+        async def modules() -> None:
+            for module in list(self.modules.values()):
+                hook = getattr(module, "_shutdown", None)
+                if callable(hook):
+                    try:
+                        await asyncio.to_thread(hook)
+                    except Exception:  # noqa: BLE001 - best effort during teardown
+                        pass
+
+        async def stop_all() -> None:
+            await asyncio.gather(
+                modules(), *(worker.stop() for worker in list(self.externals.values())),
+                return_exceptions=True,
+            )
+
+        try:
+            await asyncio.wait_for(stop_all(), timeout)
+        except Exception:  # noqa: BLE001 - includes the timeout
+            pass
+
     async def watch(self) -> None:
         """Refresh automatically; notifications carry no credential material."""
         tick = 0
+        last_error = ""
         while True:
             # Every ~15s, leave when the owning host is gone. A live host is
             # never reaped, however long it has been running (otherwise a
@@ -661,23 +769,34 @@ class Gateway:
             if tick % 30 == 0 and self.parent_gone():
                 print("[AgentEnhancements] gateway host exited; shutting down",
                       file=sys.stderr)
+                await self.teardown()
                 os._exit(0)
-            config, _ = read_config()
-            await self.refresh(config)
-            current = json.dumps(
-                [
-                    entry[2].model_dump(mode="json")
-                    for entry in self.tools(config).values()
-                ],
-                sort_keys=True,
-            )
-            if current != self.signature:
-                self.signature = current
-                for session in list(self.sessions):
-                    try:
-                        await session.send_tool_list_changed()
-                    except Exception:
-                        self.sessions.discard(session)
+            try:
+                config, _ = read_config()
+                await self.refresh(config)
+                current = json.dumps(
+                    [
+                        entry[2].model_dump(mode="json")
+                        for entry in self.tools(config).values()
+                    ],
+                    sort_keys=True,
+                )
+                if current != self.signature:
+                    self.signature = current
+                    for session in list(self.sessions):
+                        try:
+                            await session.send_tool_list_changed()
+                        except Exception:
+                            self.sessions.discard(session)
+                last_error = ""
+            except Exception as exc:  # noqa: BLE001 - the watcher must survive
+                # One bad configuration entry must not stop refreshes or the
+                # orphan check. Log each distinct failure once, by type only.
+                kind = type(exc).__name__
+                if kind != last_error:
+                    last_error = kind
+                    print(f"[AgentEnhancements] gateway refresh failed: {kind}",
+                          file=sys.stderr)
             await asyncio.sleep(0.5)
 
     @asynccontextmanager
@@ -690,7 +809,7 @@ class Gateway:
         finally:
             watcher.cancel()
             await asyncio.gather(watcher, return_exceptions=True)
-            await asyncio.gather(*(worker.stop() for worker in self.externals.values()))
+            await self.teardown()
 
 
 async def main() -> None:
@@ -698,6 +817,23 @@ async def main() -> None:
     from project_paths import environment
     os.environ.update(environment())
     gateway = Gateway()
+    loop = asyncio.get_running_loop()
+    exiting: list[asyncio.Task] = []
+
+    async def leave() -> None:
+        await gateway.teardown()
+        os._exit(0)
+
+    def on_signal() -> None:
+        # Default SIGTERM would orphan task-router tasks and external children.
+        if not exiting:
+            exiting.append(asyncio.ensure_future(leave()))
+
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(signum, on_signal)
+        except (NotImplementedError, ValueError, RuntimeError):
+            pass
     async with stdio_server() as (reader, writer):
         await gateway.server.run(
             reader,

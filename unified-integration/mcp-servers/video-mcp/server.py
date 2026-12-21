@@ -38,6 +38,9 @@ STORE_DIR = STATE_ROOT / "mcp" / "video" / PROJECT_KEY
 TIMELINES = STORE_DIR / "timelines.json"
 MAX_CLIPS = 64
 FFMPEG = "ffmpeg"
+FFPROBE = "ffprobe"
+# ffmpeg echoes metadata and file names verbatim; never fail on bad UTF-8.
+_TEXT = {"text": True, "encoding": "utf-8", "errors": "replace"}
 
 mcp = FastMCP("video-mcp")
 
@@ -118,7 +121,11 @@ def _allowed_roots() -> list[Path]:
 
 def _validate_media_path(raw: str, must_exist: bool) -> tuple[Path | None, str | None]:
     """Resolve a clip/output path and keep it inside the media allowed roots."""
-    path = Path(raw).expanduser().resolve()
+    try:
+        path = Path(raw).expanduser().resolve()
+    except (OSError, ValueError, RuntimeError):
+        # NUL bytes, unknown ~user, symlink loops: a tool error, not a crash.
+        return None, f"invalid path: {raw!r}"
     if must_exist and not path.is_file():
         return None, f"path not found: {raw}"
     allowed = _allowed_roots()
@@ -230,7 +237,14 @@ def render(name: str, out: str) -> dict:
         if problem:
             return {"error": f"clips[{index}].{problem}"}
         sources.append(source)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if out_path in sources:
+        return {"error": "out must differ from the clip files"}
+    if out_path.exists() and not out_path.is_file():
+        return {"error": "out must be a file path, not a directory"}
+    try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return {"error": f"cannot prepare output {out_path}: {exc.strerror or exc}"}
     work = Path(tempfile.mkdtemp(prefix="ae-video-text-"))
     try:
         if not _INERT_PATH.match(str(work)):
@@ -241,14 +255,54 @@ def render(name: str, out: str) -> dict:
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _media_duration(path: Path) -> float | None:
+    """Container duration in seconds, or None when ffprobe cannot tell."""
+    try:
+        proc = subprocess.Popen(
+            [FFPROBE, "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=nw=1:nk=1", str(path)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, **_TEXT)
+    except OSError:
+        return None
+    try:
+        stdout, _ = proc.communicate(timeout=60)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        return None
+    try:
+        value = float(stdout.strip())
+    except ValueError:
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
+
+
 def _render(name: str, doc: dict, clips: list[dict], sources: list[Path],
             out_path: Path, work: Path) -> dict:
-    """Build and run the single ffmpeg invocation for render()."""
+    """Build and run the single ffmpeg invocation for render().
+
+    ffmpeg writes into a private staging directory next to ``out_path`` and
+    only a successful run is moved onto it, so a failure, timeout or crash
+    never leaves a truncated file or destroys an earlier good render.
+    """
+    # Reject clips that start past the end of their source and clamp ends
+    # to the real duration, so the render matches what is reported.
+    effective: list[tuple[float, float]] = []
+    for i, clip in enumerate(clips):
+        start, end = float(clip["start"]), float(clip["end"])
+        duration = _media_duration(sources[i])
+        if duration is not None:
+            if start >= duration:
+                return {"error": f"clips[{i}].start={start}s is at or beyond the "
+                                 f"media duration ({duration:.3f}s)"}
+            end = min(end, duration)
+        effective.append((start, end))
     inputs: list[str] = []
     filters: list[str] = []
     for i, clip in enumerate(clips):
-        inputs += ["-ss", str(clip["start"]), "-t",
-                   str(float(clip["end"]) - float(clip["start"])),
+        start, end = effective[i]
+        inputs += ["-ss", str(start), "-t", str(end - start),
                    "-i", str(sources[i])]
         parts = [f"[{i}:v]scale=1280:720:force_original_aspect_ratio=decrease,"
                  f"pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1"]
@@ -264,19 +318,35 @@ def _render(name: str, doc: dict, clips: list[dict], sources: list[Path],
         filters.append(",".join(parts) + f"[v{i}]")
     concat_in = "".join(f"[v{i}]" for i in range(len(clips)))
     filters.append(f"{concat_in}concat=n={len(clips)}:v=1:a=0[vout]")
-    cmd = [FFMPEG, "-y", *inputs,
-           "-filter_complex", ";".join(filters),
-           "-map", "[vout]", "-c:v", "libx264", "-pix_fmt", "yuv420p",
-           str(out_path)]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-    except subprocess.TimeoutExpired:
-        return {"error": "render timed out after 600s"}
-    if proc.returncode != 0:
-        return {"error": f"ffmpeg exited with code {proc.returncode}",
-                "hint": proc.stderr[-1500:]}
+        staging = Path(tempfile.mkdtemp(prefix=".video-", dir=out_path.parent))
+    except OSError as exc:
+        return {"error": f"cannot prepare output {out_path}: {exc.strerror or exc}"}
+    try:
+        staged = staging / "output.mp4"
+        staged.touch()  # ffmpeg -y overwrites the placeholder
+        # -nostdin + DEVNULL: ffmpeg must not read the gateway's JSON-RPC stdin.
+        cmd = [FFMPEG, "-nostdin", "-hide_banner", "-y", *inputs,
+               "-filter_complex", ";".join(filters),
+               "-map", "[vout]", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+               str(staged)]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=600,
+                                  stdin=subprocess.DEVNULL, **_TEXT)
+        except subprocess.TimeoutExpired:
+            return {"error": "render timed out after 600s"}
+        if proc.returncode != 0:
+            return {"error": f"ffmpeg exited with code {proc.returncode}",
+                    "hint": proc.stderr[-1500:]}
+        try:
+            os.replace(staged, out_path)
+        except OSError as exc:
+            return {"error": f"cannot write output {out_path}: {exc.strerror or exc}"}
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    total = round(sum(end - start for start, end in effective), 3)
     return {"ok": True, "timeline": name, "out": str(out_path),
-            "clips": len(clips), "total_s": doc["total_s"]}
+            "clips": len(clips), "total_s": total}
 
 
 if __name__ == "__main__":

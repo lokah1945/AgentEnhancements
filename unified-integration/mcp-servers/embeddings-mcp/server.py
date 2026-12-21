@@ -49,8 +49,20 @@ def _tool(fn):
     return mcp.tool()(fn)
 
 
+# Scripts written without spaces (CJK, kana, hangul) become one token per
+# character; every other script uses Unicode word runs. ASCII text tokenizes
+# exactly as before ([a-z0-9]+), so existing vectors stay stable.
+_CJK = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af"
+_TOKEN_RE = re.compile(rf"[^\W_{_CJK}]+|[{_CJK}]")
+
+
 def _tokenize(text: str) -> list[str]:
-    return re.findall(r"[a-z0-9]+", text.lower())
+    tokens = _TOKEN_RE.findall(text.lower())
+    if not tokens:
+        # Punctuation/symbol-only input: fall back to its visible characters
+        # so the vector is never silently all-zero.
+        tokens = [c for c in text if not c.isspace()]
+    return tokens
 
 
 def _local_embed(text: str) -> list[float]:

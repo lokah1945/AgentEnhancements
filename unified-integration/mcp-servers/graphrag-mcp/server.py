@@ -71,8 +71,24 @@ def _sentences(text: str) -> list[str]:
 def _entities(sentence: str) -> list[str]:
     """Capitalized multi-word/inner-word phrases, filtered by stopwords."""
     found = []
-    for match in re.finditer(r"\b([A-Z][a-zA-Z0-9]+(?:\s+[A-Z][a-zA-Z0-9]+)*)\b", sentence):
-        phrase = match.group(1)
+    # Unicode-aware: a capitalized word starts with an uppercase letter of any
+    # script (ASCII behaviour is unchanged); phrases join adjacent such words.
+    phrases: list[list[re.Match]] = []
+    previous = None
+    for token in re.finditer(r"\w+", sentence):
+        word = token.group(0)
+        if (re.fullmatch(r"[^\W\d_][^\W_]+", word) is None
+                or not word[0].isupper()):
+            previous = None
+            continue
+        if (previous is not None and phrases
+                and sentence[previous.end():token.start()].strip() == ""):
+            phrases[-1].append(token)
+        else:
+            phrases.append([token])
+        previous = token
+    for group in phrases:
+        phrase = sentence[group[0].start():group[-1].end()]
         words = phrase.split()
         if all(w.lower() in STOPWORDS for w in words):
             continue
@@ -135,8 +151,8 @@ def _build_graph(documents: list[dict]) -> dict:
     edge_weight: dict[tuple[str, str], int] = {}
     sentence_count = 0
     evidence: list[dict] = []
-    for doc in documents:
-        doc_id = doc.get("id") or f"doc-{len(evidence)}"
+    for index, doc in enumerate(documents):
+        doc_id = doc.get("id") or f"doc-{index}"
         for sentence in _sentences(doc.get("text", "")):
             sentence_count += 1
             ents = _entities(sentence)[:8]
@@ -196,10 +212,19 @@ def index(corpus_id: str, documents: list[dict]) -> dict:
         return {"error": _CORPUS_ID_ERROR}
     if not isinstance(documents, list) or not documents:
         return {"error": "documents must be a non-empty list of {id?, text}"}
+    clean: list[dict] = []
     for doc in documents:
-        if not isinstance(doc, dict) or not str(doc.get("text", "")).strip():
-            return {"error": "every document needs a non-empty 'text' field"}
-    graph = _build_graph(documents)
+        text = doc.get("text", "") if isinstance(doc, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            return {"error": "every document needs a non-empty string 'text' field"}
+        doc_id = doc.get("id")
+        if doc_id is not None and (isinstance(doc_id, bool)
+                                   or not isinstance(doc_id, (str, int))):
+            return {"error": "document 'id' must be a string or integer"}
+        # Normalise ids to str so mixed int/str ids sort and hash consistently.
+        clean.append({"id": str(doc_id) if doc_id is not None else None,
+                      "text": text})
+    graph = _build_graph(clean)
     _save_corpus(corpus_id, {
         "corpus_id": corpus_id, "built_at": time.time(), **graph,
     })
@@ -218,7 +243,7 @@ def query(corpus_id: str, question: str, k: int = 5) -> dict:
     if not question or not question.strip():
         return {"error": "question must be a non-empty string"}
     k = min(max(k, 1), 20)
-    q_tokens = {t for t in re.findall(r"[a-z0-9]+", question.lower())
+    q_tokens = {t for t in re.findall(r"[^\W_]+", question.lower())
                 if t not in STOPWORDS}
     q_entities = {_normalize(e) for e in _entities(question)}
     # 1-hop neighborhood expansion
@@ -230,7 +255,7 @@ def query(corpus_id: str, question: str, k: int = 5) -> dict:
             neighborhood.add(edge["source"])
     ranked = []
     for idx, ev in enumerate(corpus["evidence"]):
-        s_tokens = set(re.findall(r"[a-z0-9]+", ev["sentence"].lower()))
+        s_tokens = set(re.findall(r"[^\W_]+", ev["sentence"].lower()))
         lexical = len(q_tokens & s_tokens)
         graph_hit = len(neighborhood & set(ev["entities"]))
         score = 2.0 * graph_hit + 1.0 * lexical

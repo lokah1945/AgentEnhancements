@@ -186,7 +186,7 @@ class TestTaskRouterLifecycle(unittest.TestCase):
         pid = int(entry["stdout"].split()[0])
         self._kill_later(pid)
         self.assertLess(elapsed, 1.5, "a background child delayed completion")
-        deadline = time.time() + 3
+        deadline = time.time() + 10  # poll bound only; loaded CI runners reap slowly
         while _alive(pid) and time.time() < deadline:
             time.sleep(0.05)
         self.assertFalse(_alive(pid), "background child outlived its task")

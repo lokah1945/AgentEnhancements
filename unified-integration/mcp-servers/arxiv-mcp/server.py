@@ -9,6 +9,7 @@ privately under AGENT_MEMORY_ROOT with a 1-hour TTL.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
 import re
 import tempfile
@@ -46,14 +47,30 @@ def _tool(fn):
 
 def _cache_get(key: str) -> str | None:
     path = CACHE_DIR / f"{key}.xml"
-    if not path.is_symlink() and path.is_file() and time.time() - path.stat().st_mtime < CACHE_TTL:
-        return path.read_text()
+    try:
+        if (not path.is_symlink() and path.is_file()
+                and time.time() - path.stat().st_mtime < CACHE_TTL):
+            return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        pass  # the cache is optional: any read problem is a miss
     return None
+
+
+def _prune_cache() -> None:
+    """Drop expired entries so the cache cannot grow without bound."""
+    now = time.time()
+    for old in CACHE_DIR.glob("*.xml"):
+        try:
+            if now - old.stat().st_mtime >= CACHE_TTL:
+                old.unlink()
+        except OSError:
+            pass
 
 
 def _cache_put(key: str, body: str) -> None:
     CACHE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     CACHE_DIR.chmod(0o700)
+    _prune_cache()
     path = CACHE_DIR / f"{key}.xml"
     descriptor, temporary = tempfile.mkstemp(dir=CACHE_DIR, prefix=".response-")
     try:
@@ -65,6 +82,15 @@ def _cache_put(key: str, body: str) -> None:
             os.unlink(temporary)
 
 
+def _usable(body: str) -> bool:
+    """True for a well-formed Atom feed that holds at least one entry."""
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError:
+        return False
+    return root.tag == f"{{{NS['atom']}}}feed" and root.find(f"{{{NS['atom']}}}entry") is not None
+
+
 def _fetch(url: str) -> str | dict:
     key = hashlib.sha256(url.encode()).hexdigest()[:24]
     cached = _cache_get(key)
@@ -73,7 +99,7 @@ def _fetch(url: str) -> str | dict:
     try:
         request = urllib.request.Request(url, headers={"User-Agent": "AgentEnhancements-arxiv-mcp/1.0"})
         with urllib.request.urlopen(request, timeout=TIMEOUT) as resp:
-            body = resp.read().decode("utf-8")
+            body = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         return {"error": f"arXiv API returned HTTP {exc.code}",
                 "hint": "retry shortly; the endpoint is rate-limited"}
@@ -82,7 +108,18 @@ def _fetch(url: str) -> str | dict:
                 "hint": "check network connectivity"}
     except TimeoutError:
         return {"error": "arXiv request timed out", "hint": "retry shortly"}
-    _cache_put(key, body)
+    except (OSError, http.client.HTTPException) as exc:
+        # Connection resets and truncated/malformed responses escape the
+        # URLError branch; keep the tool's normal error shape.
+        return {"error": f"arXiv request failed: {type(exc).__name__}: {exc}",
+                "hint": "retry shortly"}
+    if _usable(body):
+        # Only cache a feed that parses and has content: a consent/rate-limit
+        # page or an empty feed must not stick for the whole TTL.
+        try:
+            _cache_put(key, body)
+        except OSError:
+            pass  # the cache is optional; the fetch itself succeeded
     return body
 
 
@@ -151,6 +188,8 @@ def search(query: str, max_results: int = 5, sort: str = "relevance") -> dict:
         root = ET.fromstring(body)
     except ET.ParseError:
         return {"error": "arXiv returned malformed XML; try again"}
+    if root.tag != f"{{{NS['atom']}}}feed":
+        return {"error": "arXiv returned an unexpected (non-Atom) response; try again"}
     entries = [_parse_entry(e) for e in root.findall(f"{{{NS['atom']}}}entry")]
     return {"query": query, "count": len(entries), "papers": entries}
 
@@ -158,7 +197,7 @@ def search(query: str, max_results: int = 5, sort: str = "relevance") -> dict:
 @_tool
 def fetch(arxiv_id: str) -> dict:
     """Fetch numeric arXiv ID with optional vN suffix."""
-    if not arxiv_id or not re.match(r"^[0-9]{4}\.[0-9]{4,5}(v[0-9]+)?$", arxiv_id):
+    if not isinstance(arxiv_id, str) or not re.fullmatch(r"[0-9]{4}\.[0-9]{4,5}(v[0-9]+)?", arxiv_id):
         return {"error": "arxiv_id must look like 2401.00001 (or 2401.00001v2)"}
     url = f"{API_URL}?id_list={arxiv_id}&max_results=1"
     body = _fetch(url)
@@ -168,6 +207,8 @@ def fetch(arxiv_id: str) -> dict:
         root = ET.fromstring(body)
     except ET.ParseError:
         return {"error": "arXiv returned malformed XML; try again"}
+    if root.tag != f"{{{NS['atom']}}}feed":
+        return {"error": "arXiv returned an unexpected (non-Atom) response; try again"}
     entries = root.findall(f"{{{NS['atom']}}}entry")
     if not entries:
         return {"error": f"no paper found for id {arxiv_id}"}

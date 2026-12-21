@@ -12,6 +12,7 @@ failure.
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -25,6 +26,8 @@ VERSION = "1.0.0"
 FFMPEG = "ffmpeg"
 FFPROBE = "ffprobe"
 STDERR_TAIL = 1200
+# ffmpeg echoes metadata and file names verbatim; never fail on bad UTF-8.
+_TEXT = {"text": True, "encoding": "utf-8", "errors": "replace"}
 
 mcp = FastMCP("ffmpeg-mcp")
 
@@ -49,7 +52,11 @@ def _allowed_roots() -> list[Path]:
 def _validate_path(raw: str, must_exist: bool) -> tuple[Path | None, str | None]:
     if not raw or not isinstance(raw, str):
         return None, "path must be a non-empty string"
-    path = Path(raw).expanduser().resolve()
+    try:
+        path = Path(raw).expanduser().resolve()
+    except (OSError, ValueError, RuntimeError):
+        # NUL bytes, unknown ~user, symlink loops: a tool error, not a crash.
+        return None, f"invalid path: {raw!r}"
     if must_exist and not path.is_file():
         return None, f"input file not found: {raw}"
     allowed = _allowed_roots()
@@ -61,8 +68,14 @@ def _validate_path(raw: str, must_exist: bool) -> tuple[Path | None, str | None]
 
 
 def _run(cmd: list[str]) -> dict:
+    cmd = list(cmd)
+    if cmd and cmd[0] == FFMPEG:
+        # The gateway serves JSON-RPC on its own stdin; ffmpeg must never
+        # read (or poll) it for interactive keys.
+        cmd[1:1] = ["-nostdin", "-hide_banner"]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        proc = subprocess.run(cmd, capture_output=True, timeout=300,
+                              stdin=subprocess.DEVNULL, **_TEXT)
     except FileNotFoundError:
         return {"error": f"{cmd[0]} binary not found on PATH",
                 "hint": "install ffmpeg (apt install ffmpeg / brew install ffmpeg)"}
@@ -80,7 +93,7 @@ def _media_duration(path: Path) -> float | None:
         proc = subprocess.run(
             [FFPROBE, "-v", "error", "-show_entries", "format=duration",
              "-of", "default=nw=1:nk=1", str(path)],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, timeout=60, stdin=subprocess.DEVNULL, **_TEXT,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return None
@@ -158,7 +171,8 @@ def _duration_seconds(raw: str | int | float) -> float | None:
         value = float(raw)
     except (TypeError, ValueError):
         return None
-    if value < 0:
+    # NaN/inf pass `value < 0` but ffmpeg rejects them as durations.
+    if not math.isfinite(value) or value < 0:
         return None
     return value
 
@@ -182,15 +196,24 @@ def probe(path: str) -> dict:
     target, err = _validate_path(path, must_exist=True)
     if err:
         return {"error": err}
-    proc = subprocess.run(
-        [FFPROBE, "-v", "error", "-print_format", "json",
-         "-show_format", "-show_streams", str(target)],
-        capture_output=True, text=True, timeout=60,
-    )
+    try:
+        proc = subprocess.run(
+            [FFPROBE, "-v", "error", "-print_format", "json",
+             "-show_format", "-show_streams", str(target)],
+            capture_output=True, timeout=60, stdin=subprocess.DEVNULL, **_TEXT,
+        )
+    except FileNotFoundError:
+        return {"error": f"{FFPROBE} binary not found on PATH",
+                "hint": "install ffmpeg (apt install ffmpeg / brew install ffmpeg)"}
+    except subprocess.TimeoutExpired:
+        return {"error": "ffprobe timed out after 60s"}
     if proc.returncode != 0:
         return {"error": "ffprobe failed",
                 "hint": proc.stderr[-STDERR_TAIL:]}
-    info = json.loads(proc.stdout)
+    try:
+        info = json.loads(proc.stdout)
+    except ValueError:
+        return {"error": "ffprobe returned unparseable output"}
     fmt = info.get("format", {})
     video = [s for s in info.get("streams", []) if s.get("codec_type") == "video"]
     audio = [s for s in info.get("streams", []) if s.get("codec_type") == "audio"]
@@ -288,9 +311,24 @@ def transcode(path: str, codec: str = "libx264", out: str | None = None) -> dict
                                  must_exist=False)
     if err:
         return {"error": err}
-    result = _render(output, (target,), lambda staged, _dir: _run([
-        FFMPEG, "-y", "-i", str(target),
-        "-c:v", codec, "-c:a", "copy", str(staged)]))
+    fallback = {".webm": "libopus"}.get(output.suffix.lower(), "aac")
+
+    def run(staged: Path, _dir: Path) -> dict:
+        def command(audio: str) -> list[str]:
+            return [FFMPEG, "-y", "-i", str(target),
+                    "-c:v", codec, "-c:a", audio, str(staged)]
+
+        result = _run(command("copy"))
+        # The source audio may not fit the target container: re-encode it
+        # once ("copied when possible"). Timeouts and a missing binary are
+        # not retried; a failed retry reports the first, more telling error.
+        if str(result.get("error", "")).startswith("ffmpeg exited"):
+            retry = _run(command(fallback))
+            if "error" not in retry:
+                return retry
+        return result
+
+    result = _render(output, (target,), run)
     if "error" in result:
         return result
     return {"ok": True, "out": str(output), "codec": codec}

@@ -46,21 +46,22 @@ PATTERNS: list[tuple[str, re.Pattern, str, str | None, int]] = [
      "delete; the note itself carries the weight", "", 3),
     ("filler:worth-mentioning", re.compile(r"\bit is worth (mentioning|noting) that\b", re.I),
      "delete the preamble", "", 3),
-    ("filler:needless-to-say", re.compile(r"\bneedless to say,?\b", re.I),
+    ("filler:needless-to-say", re.compile(r"\bneedless to say\b,?", re.I),
      "delete", "", 2),
-    ("filler:in-conclusion", re.compile(r"\bin conclusion,?\b", re.I),
+    ("filler:in-conclusion", re.compile(r"\bin conclusion\b,?", re.I),
      "state the takeaway directly", "", 2),
-    ("filler:furthermore", re.compile(r"^\s*furthermore,?\b", re.I | re.M),
+    ("filler:furthermore", re.compile(r"^[ \t]*furthermore\b,?", re.I | re.M),
      "shorter connective or none", None, 1),
-    ("filler:moreover", re.compile(r"^\s*moreover,?\b", re.I | re.M),
+    ("filler:moreover", re.compile(r"^[ \t]*moreover\b,?", re.I | re.M),
      "shorter connective or none", None, 1),
     ("hedge:it-seems", re.compile(r"\bit seems that\b", re.I),
      "commit: state the claim or cite it", None, 2),
     ("hedge:arguably", re.compile(r"\barguably\b", re.I),
      "commit or drop the claim", None, 1),
-    ("rule-of-three", re.compile(r"\b(\w+[\w-]*), (\w+[\w-]*), and (\w+[\w-]*)\b"),
+    ("rule-of-three", re.compile(r"(?<![\w-])(\w[\w-]*), (\w[\w-]*), and (\w[\w-]*)\b"),
      "LLMs overuse triads; keep only the items that earn their place", None, 1),
-    ("em-dash-overflow", re.compile(r"[^-\s]---[^-\s]"),
+    # Two em dashes in one line; a single one is fine.
+    ("em-dash-overflow", re.compile(r"\u2014[^\u2014\n]*\u2014"),
      "one em dash per paragraph is plenty", None, 1),
     ("adverb-booster", re.compile(r"\b(incredibly|remarkably|significantly|substantially|notably) \w+\b", re.I),
      "cut the booster; let the fact land", None, 1),
@@ -69,6 +70,49 @@ PATTERNS: list[tuple[str, re.Pattern, str, str | None, int]] = [
 ]
 
 MAX_TEXT = 200_000
+
+
+def _starts_sentence(text: str, index: int) -> bool:
+    """True when ``index`` is at the start of the text, a line or a sentence."""
+    i = index - 1
+    while i >= 0 and text[i] in " \t":
+        i -= 1
+    return i < 0 or text[i] in ".!?\n"
+
+
+def _substitute(pattern: re.Pattern, replacement: str, text: str) -> str:
+    """Apply one replacement, keeping sentence-initial capitalisation.
+
+    A replacement takes the capital of the phrase it replaces; a deleted
+    phrase also drops the whitespace after it and capitalises the next word
+    when the phrase opened a sentence.
+    """
+    parts: list[str] = []
+    last = 0
+    capitalize = False
+
+    def emit(chunk: str) -> None:
+        nonlocal capitalize
+        if capitalize and chunk:
+            chunk = chunk[:1].upper() + chunk[1:]
+            capitalize = False
+        parts.append(chunk)
+
+    for match in pattern.finditer(text):
+        emit(text[last:match.start()])
+        last = match.end()
+        if replacement:
+            word = replacement
+            if match.group(0)[:1].isupper():
+                word = word[:1].upper() + word[1:]
+            emit(word)
+        else:
+            while last < len(text) and text[last] in " \t":
+                last += 1
+            if _starts_sentence(text, match.start()):
+                capitalize = True
+    emit(text[last:])
+    return "".join(parts)
 
 
 def _score_text(text: str) -> tuple[int, list[dict]]:
@@ -129,7 +173,7 @@ def rewrite(text: str) -> dict:
     edited = text
     for _name, pattern, _suggestion, replacement, _weight in PATTERNS:
         if replacement is not None:
-            edited = pattern.sub(replacement, edited)
+            edited = _substitute(pattern, replacement, edited)
     edited = re.sub(r"[ \t]{2,}", " ", edited)
     edited = re.sub(r"\n{3,}", "\n\n", edited)
     after, findings_after = _score_text(edited)

@@ -58,14 +58,30 @@ def _tool(fn):
 
 def _cache_get(key: str) -> str | None:
     path = CACHE_DIR / f"{key}.xml"
-    if not path.is_symlink() and path.is_file() and time.time() - path.stat().st_mtime < CACHE_TTL:
-        return path.read_text()
+    try:
+        if (not path.is_symlink() and path.is_file()
+                and time.time() - path.stat().st_mtime < CACHE_TTL):
+            return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        pass  # the cache is optional: any read problem is a miss
     return None
+
+
+def _prune_cache() -> None:
+    """Drop expired entries so the cache cannot grow without bound."""
+    now = time.time()
+    for old in CACHE_DIR.glob("*.xml"):
+        try:
+            if now - old.stat().st_mtime >= CACHE_TTL:
+                old.unlink()
+        except OSError:
+            pass
 
 
 def _cache_put(key: str, body: str) -> None:
     CACHE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     CACHE_DIR.chmod(0o700)
+    _prune_cache()
     descriptor, temporary = tempfile.mkstemp(dir=CACHE_DIR, prefix=".response-")
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
@@ -74,6 +90,15 @@ def _cache_put(key: str, body: str) -> None:
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def _usable(body: str) -> bool:
+    """True for a well-formed RSS document that holds at least one item."""
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError:
+        return False
+    return root.tag == "rss" and root.find(".//item") is not None
 
 
 def _fetch(url: str) -> str | dict:
@@ -97,7 +122,13 @@ def _fetch(url: str) -> str | dict:
         # escape the URLError branch; keep the tool's normal error shape.
         return {"error": f"Google News RSS request failed: {type(exc).__name__}: {exc}",
                 "hint": "retry shortly or fall back to newsapi-mcp"}
-    _cache_put(key, body)
+    if _usable(body):
+        # Only cache a feed that parses and has content: a consent/rate-limit
+        # page or an empty feed must not stick for the whole TTL.
+        try:
+            _cache_put(key, body)
+        except OSError:
+            pass  # the cache is optional; the fetch itself succeeded
     return body
 
 

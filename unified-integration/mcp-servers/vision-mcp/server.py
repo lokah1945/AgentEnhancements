@@ -33,6 +33,11 @@ VERSION = "1.0.0"
 OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 OPENAI_MODEL = "gpt-4o-mini"
 MAX_BYTES = 8 * 1024 * 1024
+# Decoded size matters more than file size: a tiny PNG can declare a huge
+# canvas. 40 Mpixel is ~120 MB as RGB, well above any screenshot or photo
+# an agent needs to compare or describe.
+MAX_PIXELS = 40_000_000
+DETAIL_LEVELS = ("auto", "low", "high")
 
 mcp = FastMCP("vision-mcp")
 
@@ -53,7 +58,8 @@ def _tool(fn):
 
 def _allowed_roots() -> list[Path]:
     """Media roots shared with ffmpeg-mcp: cwd, /tmp, AE_FFMPEG_ALLOWED_ROOTS."""
-    roots = [Path.cwd().resolve(), Path("/tmp")]
+    # Resolve /tmp like candidates are resolved (macOS: /tmp -> /private/tmp).
+    roots = [Path.cwd().resolve(), Path("/tmp").resolve()]
     for item in os.environ.get("AE_FFMPEG_ALLOWED_ROOTS", "").split(os.pathsep):
         if item.strip():
             roots.append(Path(item.strip()).resolve())
@@ -89,7 +95,11 @@ def _media_type(data: bytes) -> str | None:
 def _load_image(raw: str) -> tuple[Path | None, bytes | None, str | None]:
     if not raw or not isinstance(raw, str):
         return None, None, "image_path must be a non-empty string"
-    path = Path(raw).expanduser().resolve()
+    try:
+        path = Path(raw).expanduser().resolve()
+    except (OSError, ValueError, RuntimeError):
+        # NUL bytes, unknown ~user, symlink loops: a tool error, not a crash.
+        return None, None, f"invalid path: {raw!r}"
     if not path.is_file():
         return None, None, f"file not found: {raw}"
     allowed = _allowed_roots()
@@ -106,6 +116,26 @@ def _load_image(raw: str) -> tuple[Path | None, bytes | None, str | None]:
         return None, None, f"{raw} is not a supported image (png, jpeg, gif, bmp, tiff, webp)"
     # Pillow import is deferred: health() must work without PIL installed.
     return path, data, None
+
+
+class _ImageTooLarge(ValueError):
+    pass
+
+
+def _open_rgb(path: Path, image_module: Any) -> tuple[Any, str | None]:
+    """Decode ``path`` to RGB after checking the declared pixel count.
+
+    ``Image.open`` only reads the header, so the size check runs before any
+    pixel memory is allocated. Returns the RGB image and the real format.
+    """
+    with image_module.open(path) as opened:
+        width, height = opened.size
+        if width * height > MAX_PIXELS:
+            raise _ImageTooLarge(
+                f"image is {width}x{height} px (max {MAX_PIXELS // 1_000_000} "
+                f"Mpixel); downscale first")
+        detected = opened.format
+        return opened.convert("RGB"), detected
 
 
 @_tool
@@ -141,8 +171,8 @@ def compare(a: str, b: str) -> dict:
     if err:
         return {"error": err}
     try:
-        img_a = Image.open(path_a).convert("RGB")
-        img_b = Image.open(path_b).convert("RGB")
+        img_a, _fmt = _open_rgb(path_a, Image)
+        img_b, _fmt = _open_rgb(path_b, Image)
     except Exception as exc:
         return {"error": f"cannot decode images: {exc}"}
     same_size = img_a.size == img_b.size
@@ -176,12 +206,17 @@ def ocr(image_path: str, lang: str = "eng") -> dict:
     if not shutil.which("tesseract"):
         return {"error": "tesseract binary not found on PATH",
                 "hint": "apt install tesseract-ocr (or brew install tesseract)"}
-    if not lang or not lang.replace("-", "").replace("_", "").isalnum():
-        return {"error": "lang must be a tesseract language code, e.g. 'eng'"}
+    # '+' combines languages in tesseract ('eng+fra'); validate each part.
+    parts = lang.split("+") if isinstance(lang, str) else []
+    if not parts or not all(
+            part and part.replace("-", "").replace("_", "").isalnum()
+            for part in parts):
+        return {"error": "lang must be a tesseract language code, e.g. 'eng' or 'eng+fra'"}
     try:
         proc = subprocess.run(
             ["tesseract", str(path), "stdout", "-l", lang],
-            capture_output=True, text=True, timeout=120)
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=120, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return {"error": "tesseract timed out after 120s"}
     if proc.returncode != 0:
@@ -196,6 +231,8 @@ def describe(image_path: str, detail: str = "auto") -> dict:
     (mode "openai"); otherwise returns honest basic metadata (mode
     "basic_metadata": size, format, dominant colors). The mode field in
     the response always states which path was taken."""
+    if detail not in DETAIL_LEVELS:
+        return {"error": f"detail must be one of {', '.join(DETAIL_LEVELS)}"}
     path, data, err = _load_image(image_path)
     if err:
         return {"error": err}
@@ -214,6 +251,9 @@ def describe(image_path: str, detail: str = "auto") -> dict:
             return {"error": "OPENAI_BASE_URL must be https (or loopback http)",
                     "hint": "fix connections.OPENAI_BASE_URL in ui.api.json"}
         b64 = base64.b64encode(data).decode("ascii")
+        image_url = {"url": f"data:{media};base64,{b64}"}
+        if detail != "auto":  # "auto" is the API default
+            image_url["detail"] = detail
         body = json.dumps({
             "model": model,
             "max_tokens": 400,
@@ -223,7 +263,7 @@ def describe(image_path: str, detail: str = "auto") -> dict:
                     {"type": "text",
                      "text": "Describe this image precisely and concisely."},
                     {"type": "image_url",
-                     "image_url": {"url": f"data:{media};base64,{b64}"}},
+                     "image_url": image_url},
                 ],
             }],
         }).encode()
@@ -247,10 +287,12 @@ def describe(image_path: str, detail: str = "auto") -> dict:
     # Honest offline fallback: real metadata, no fabricated description.
     try:
         from PIL import Image
-        img = Image.open(path).convert("RGB")
+        img, detected_format = _open_rgb(path, Image)
     except ImportError:
         return {"error": "OPENAI_API_KEY is empty in ui.api.json and Pillow is not installed",
                 "hint": "either edit ui.api.json or install pillow"}
+    except _ImageTooLarge as exc:
+        return {"error": f"cannot decode image {image_path}: {exc}"}
     except Exception:
         # UnidentifiedImageError, OSError (truncated data), DecompressionBombError.
         return {"error": f"cannot decode image {image_path}",
@@ -262,7 +304,7 @@ def describe(image_path: str, detail: str = "auto") -> dict:
         "mode": "basic_metadata",
         "note": "Set OPENAI_API_KEY in ui.api.json for a semantic description",
         "size": list(img.size),
-        "format": img.format or path.suffix.lstrip("."),
+        "format": detected_format or path.suffix.lstrip("."),
         "dominant_colors": [
             {"rgb": list(color), "share": round(count / total, 4)}
             for count, color in colors

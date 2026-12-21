@@ -16,6 +16,7 @@ user opts in via ui.api.json (see docs/SAFETY.md).
 """
 from __future__ import annotations
 
+import atexit
 import concurrent.futures
 import os
 import re
@@ -73,6 +74,7 @@ _WORKSPACES: dict[str, str] = {}
 _PROCESSES: dict[str, subprocess.Popen] = {}
 _LOCK = threading.RLock()
 _POOL = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+_SHUTTING_DOWN = threading.Event()
 
 
 def _refused(command: str, python: bool = False) -> str | None:
@@ -135,15 +137,19 @@ def _run_task(task_id: str, spec: dict) -> None:
 
     try:
         with _LOCK:
-            # A queued cancellation must never start executing later.
-            if entry["status"] == "cancelled":
+            # A queued cancellation (or a server shutting down) must never
+            # start executing later.
+            if entry["status"] == "cancelled" or _SHUTTING_DOWN.is_set():
                 return
             entry.update(status="running", started_at=time.time())
             # Use +m to disable job control (monitor mode) so background processes
             # stay in the same process group as the shell and are killed by _terminate.
             argv = (["bash", "+m", "-c", spec["command"]] if spec["kind"] == "bash"
                     else [sys.executable, "-c", spec["code"]])
-            proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            # stdin=DEVNULL: fd 0 is the gateway's JSON-RPC pipe; a task that
+            # reads stdin (cat, read, input()) must never swallow protocol frames.
+            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     cwd=_WORKSPACES[task_id], start_new_session=(os.name == "posix"))
             # Capture session ID immediately (equals shell PID when start_new_session=True)
             session_id = proc.pid if os.name == "posix" else None
@@ -171,7 +177,10 @@ def _run_task(task_id: str, spec: dict) -> None:
                          stdout=output["stdout"].decode("utf-8", errors="replace"),
                          stderr=output["stderr"].decode("utf-8", errors="replace"))
             if timed_out:
-                entry.update(exit_code=-1, stderr=f"timeout after {spec['timeout']}s")
+                note = f"timeout after {spec['timeout']}s"
+                captured = entry.get("stderr") or ""
+                entry.update(exit_code=-1,
+                             stderr=((captured + "\n" + note) if captured else note)[-STDOUT_TAIL:])
             if entry["status"] != "cancelled":
                 entry["status"] = "done" if proc.returncode == 0 and not timed_out else "failed"
     except Exception as exc:
@@ -189,6 +198,32 @@ def _run_task(task_id: str, spec: dict) -> None:
         # Every finished task (done, failed or cancelled) releases its workspace.
         if workspace:
             shutil.rmtree(workspace, ignore_errors=True)
+
+
+def _shutdown() -> None:
+    """Kill every running task tree and drop queued ones (idempotent).
+
+    Tasks live in their own sessions, so they would otherwise outlive this
+    server when the host closes stdin or sends SIGTERM.
+    """
+    _SHUTTING_DOWN.set()
+    try:
+        _POOL.shutdown(wait=False, cancel_futures=True)
+    except Exception:  # noqa: BLE001 - best effort during teardown
+        pass
+    for proc in list(_PROCESSES.values()):
+        try:
+            _terminate(proc)
+        except Exception:  # noqa: BLE001
+            pass
+    for workspace in list(_WORKSPACES.values()):
+        shutil.rmtree(workspace, ignore_errors=True)
+
+
+def _on_signal(signum, _frame) -> None:
+    _shutdown()
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
 
 
 def _prune_finished_tasks() -> None:
@@ -304,4 +339,15 @@ def list_tasks() -> dict:
 
 
 if __name__ == "__main__":
-    mcp.run(transport="stdio")
+    atexit.register(_shutdown)
+    for _sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(_sig, _on_signal)
+        except (ValueError, OSError):
+            pass
+    try:
+        mcp.run(transport="stdio")
+    finally:
+        # stdin closed: stop tasks now, before interpreter shutdown joins the
+        # (non-daemon) executor threads and blocks until every task ends.
+        _shutdown()

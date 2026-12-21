@@ -23,14 +23,18 @@ Usage:
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -53,6 +57,83 @@ if not logger.handlers:
     ))
     logger.addHandler(handler)
     logger.setLevel(logging.INFO)
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: a loopback listener must not bounce us out."""
+
+    def redirect_request(self, *args, **kwargs):  # noqa: D401
+        return None
+
+
+# Loopback requests must ignore http_proxy/HTTP_PROXY: a proxy cannot reach
+# 127.0.0.1 and would answer 403/502 for a healthy local Ollama.
+_LOOPBACK_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}), _NoRedirectHandler())
+_REAL_URLOPEN = urllib.request.urlopen
+
+
+def _loopback_urlopen(req: Any, timeout: Optional[float] = None) -> Any:
+    """Open a loopback Ollama request without proxies or redirects.
+
+    A replaced ``urllib.request.urlopen`` (test instrumentation) is honoured.
+    """
+    current = urllib.request.urlopen
+    if current is not _REAL_URLOPEN:
+        return current(req, timeout=timeout)
+    return _LOOPBACK_OPENER.open(req, timeout=timeout)
+
+
+def _base_url(endpoint: str) -> str:
+    """Endpoint without a trailing slash, so ``f"{base}/api/..."`` is exact."""
+    return endpoint.rstrip("/")
+
+
+# Cross-process provisioning guard (hook processes and the worker share it).
+INSTALL_TIMEOUT_SECONDS = 900
+_provision_lock_fd: Optional[int] = None
+
+
+def _provision_lock_path() -> Path:
+    try:
+        from project_paths import state_root
+        root = state_root()
+    except Exception:
+        root = Path(os.environ.get(
+            "AGENT_ENHANCEMENTS_STATE_DIR",
+            Path(__file__).resolve().parents[2] / ".agentenhancements")).expanduser()
+    return root / "runtime" / "mode3-provision.lock"
+
+
+def _acquire_provision_lock() -> Tuple[bool, Optional[int]]:
+    """Non-blocking flock. Returns (may_proceed, fd).
+
+    ``(False, None)`` means another process is provisioning. If the lock
+    cannot be created at all it fails open: provisioning must stay possible.
+    """
+    try:
+        path = _provision_lock_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        return True, None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True, fd
+    except BlockingIOError:
+        os.close(fd)
+        return False, None
+    except OSError:
+        os.close(fd)
+        return True, None
+
+
+def _release_provision_lock(fd: Optional[int]) -> None:
+    if fd is not None:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
 
 @dataclass
@@ -89,7 +170,7 @@ _state_lock = threading.RLock()
 
 def _get_state_key(config: ModelConfig) -> str:
     """Generate a unique key for model state tracking."""
-    return f"{config.endpoint}::{config.model}"
+    return f"{_base_url(config.endpoint)}::{config.model}"
 
 
 def _get_model_state(config: ModelConfig) -> ModelState:
@@ -133,17 +214,33 @@ def install_ollama(progress_callback: Optional[Callable[[ProvisionProgress], Non
 
         report("installing_ollama", "Running Ollama installer...", 30)
 
-        # Execute install script
-        result = subprocess.run(
+        # Execute install script in its own process group so a timeout can
+        # take down curl/tar/sudo grandchildren, not just the bash PID. The
+        # provisioning flock (if held) is inherited, so a hook process that
+        # exits cannot release it while the installer is still running.
+        pass_fds = ((_provision_lock_fd,)
+                    if _provision_lock_fd is not None else ())
+        proc = subprocess.Popen(
             ["bash", "-c", script_content],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=120
+            start_new_session=True,
+            pass_fds=pass_fds,
         )
+        try:
+            _stdout, stderr = proc.communicate(timeout=INSTALL_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            proc.communicate()
+            raise
 
-        if result.returncode != 0:
-            logger.error(f"Ollama install failed: {result.stderr}")
-            return False, f"Ollama installation failed: {result.stderr[:200]}"
+        if proc.returncode != 0:
+            logger.error(f"Ollama install failed: {stderr}")
+            return False, f"Ollama installation failed: {stderr[:200]}"
 
         report("installing_ollama", "Ollama installed successfully", 50)
 
@@ -156,7 +253,7 @@ def install_ollama(progress_callback: Optional[Callable[[ProvisionProgress], Non
             return False, "Ollama installation completed but binary not found in PATH"
 
     except subprocess.TimeoutExpired:
-        return False, "Ollama installation timed out (120s)"
+        return False, f"Ollama installation timed out ({INSTALL_TIMEOUT_SECONDS}s)"
     except urllib.error.URLError as e:
         return False, f"Failed to download Ollama installer: {e}"
     except Exception as e:
@@ -176,12 +273,24 @@ def start_ollama_service(ollama_path: str, endpoint: str,
     report("starting_service", "Starting Ollama service...", 10)
 
     try:
-        # Start ollama serve in background
+        # Start ollama serve in background, listening where the configured
+        # endpoint says (a bare ``serve`` would bind OLLAMA_HOST's default).
+        env = os.environ.copy()
+        try:
+            parts = urllib.parse.urlsplit(endpoint)
+            if parts.hostname and parts.port:
+                host = parts.hostname
+                if ":" in host:
+                    host = f"[{host}]"
+                env["OLLAMA_HOST"] = f"{host}:{parts.port}"
+        except ValueError:
+            pass
         process = subprocess.Popen(
             [ollama_path, "serve"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            start_new_session=True
+            start_new_session=True,
+            env=env,
         )
 
         report("starting_service", "Waiting for service to respond...", 20)
@@ -191,10 +300,14 @@ def start_ollama_service(ollama_path: str, endpoint: str,
         start_time = time.time()
         while time.time() - start_time < max_wait:
             try:
-                urllib.request.urlopen(f"{endpoint}/api/tags", timeout=2)
+                _loopback_urlopen(f"{_base_url(endpoint)}/api/tags", timeout=2)
                 report("starting_service", "Ollama service is ready", 100)
                 return True, "Ollama service started successfully"
             except Exception:
+                if process.poll() is not None:
+                    return False, (
+                        f"Ollama service exited immediately "
+                        f"(exit code {process.returncode})")
                 time.sleep(0.5)
                 continue
 
@@ -219,13 +332,13 @@ def pull_model(endpoint: str, model: str,
     try:
         pull_payload = {"name": model, "stream": False}
         pull_req = urllib.request.Request(
-            f"{endpoint}/api/pull",
+            f"{_base_url(endpoint)}/api/pull",
             data=json.dumps(pull_payload).encode(),
             headers={"Content-Type": "application/json"}
         )
 
         # Long timeout for model pull (can take several minutes)
-        pull_response = urllib.request.urlopen(pull_req, timeout=600)  # 10 min timeout
+        pull_response = _loopback_urlopen(pull_req, timeout=600)  # 10 min timeout
 
         # Read streaming response
         for line in pull_response:
@@ -269,8 +382,8 @@ def verify_model_ready(endpoint: str, model: str) -> Tuple[bool, str]:
     there with a bounded fallback.
     """
     try:
-        req = urllib.request.Request(f"{endpoint}/api/tags")
-        response = urllib.request.urlopen(req, timeout=2)
+        req = urllib.request.Request(f"{_base_url(endpoint)}/api/tags")
+        response = _loopback_urlopen(req, timeout=2)
         data = json.loads(response.read().decode())
         models = data.get("models", [])
         model_names = [m.get("name", "") for m in models]
@@ -295,7 +408,7 @@ def full_provision_cycle(config: ModelConfig,
     Returns:
         ProvisionResult with success status and message
     """
-    endpoint = config.endpoint
+    endpoint = _base_url(config.endpoint)
     model = config.model
     state = _get_model_state(config)
 
@@ -304,6 +417,15 @@ def full_provision_cycle(config: ModelConfig,
         if state.provision_in_progress:
             return ProvisionResult(False, "Provisioning already in progress")
         state.provision_in_progress = True
+
+    # ...and across processes (hook processes and the worker share the lock).
+    global _provision_lock_fd
+    may_proceed, lock_fd = _acquire_provision_lock()
+    if not may_proceed:
+        with _state_lock:
+            state.provision_in_progress = False
+        return ProvisionResult(False, "Provisioning already in progress (another process)")
+    _provision_lock_fd = lock_fd
 
     def report(stage: str, msg: str, pct: int = 0, details: Dict = None):
         if progress_callback:
@@ -331,7 +453,7 @@ def full_provision_cycle(config: ModelConfig,
 
         # Step 2: Check/Start Service
         try:
-            urllib.request.urlopen(f"{endpoint}/api/tags", timeout=2)
+            _loopback_urlopen(f"{endpoint}/api/tags", timeout=2)
             state.service_running = True
         except Exception:
             state.service_running = False
@@ -346,12 +468,12 @@ def full_provision_cycle(config: ModelConfig,
         # Step 3: Check/Pull Model
         try:
             req = urllib.request.Request(f"{endpoint}/api/tags")
-            response = urllib.request.urlopen(req, timeout=5)
+            response = _loopback_urlopen(req, timeout=5)
             data = json.loads(response.read().decode())
             models = data.get("models", [])
             model_names = [m.get("name", "") for m in models]
 
-            if model not in model_names:
+            if not _model_listed(model, model_names):
                 report("pulling_model", f"Model {model} not found, pulling...", 60)
                 success, msg = pull_model(endpoint, model, progress_callback)
                 if not success:
@@ -388,6 +510,8 @@ def full_provision_cycle(config: ModelConfig,
         return ProvisionResult(False, f"Provisioning failed: {e}")
 
     finally:
+        _provision_lock_fd = None
+        _release_provision_lock(lock_fd)
         with _state_lock:
             state.provision_in_progress = False
 
@@ -436,7 +560,7 @@ def check_model_availability(config: ModelConfig,
     back to Mode 0 without consuming the selection deadline.
     """
     state = _get_model_state(config)
-    endpoint = config.endpoint
+    endpoint = _base_url(config.endpoint)
     model = config.model
 
     # Quick check first (cached if recent)
@@ -447,7 +571,7 @@ def check_model_availability(config: ModelConfig,
     # Fast readiness: tags only, short timeout. No chat probe.
     try:
         req = urllib.request.Request(f"{endpoint}/api/tags")
-        response = urllib.request.urlopen(req, timeout=0.5)
+        response = _loopback_urlopen(req, timeout=0.5)
         data = json.loads(response.read().decode())
         models = data.get("models", [])
         model_names = [m.get("name", "") for m in models]

@@ -8,8 +8,10 @@ with statistical analysis (min, max, mean, median, p50, p95, p99, stddev, ops/se
 from __future__ import annotations
 
 import json
+import os
 import statistics
 import sys
+import tempfile
 import time
 import tracemalloc
 from dataclasses import dataclass
@@ -344,7 +346,7 @@ def benchmark_render_package():
 # =============================================================================
 
 def benchmark_preflight_context():
-    """Benchmark full preflight_context with mocked call_model."""
+    """Benchmark full preflight_context with the Mode 3 seams mocked."""
     # Mock the call_model to return a valid selection without network calls
     mock_selection = adaptive_preflight.Selection(
         decision="selected",
@@ -356,34 +358,45 @@ def benchmark_preflight_context():
         reason="test selection"
     )
 
-    def mock_call_model(config, system, user, deadline, api_key):
-        return {
-            "decision": "selected",
-            "items": [
-                {"id": "skill:test-skill-1", "required": True, "reason": "test"},
-                {"id": "skill:test-skill-2", "required": True, "reason": "test"},
-            ],
-            "queries": [],
-            "reason": "test selection"
-        }
-
     def fallback(agent, prompt):
         return "fallback context"
 
     event = {"session_id": "test-session"}
 
     def run_preflight():
-        with patch('adaptive_preflight.call_model', side_effect=mock_call_model):
-            with patch('adaptive_preflight.provision_ollama_if_needed') as mock_provision:
-                mock_provision.return_value = adaptive_preflight.ProvisionResult(True, "OK")
-                adaptive_preflight.preflight_context(
-                    agent="claude-code",
-                    prompt="Test prompt for benchmarking mode 3 preflight",
-                    event=event,
-                    fallback=fallback
-                )
+        adaptive_preflight.preflight_context(
+            agent="claude-code",
+            prompt="Test prompt for benchmarking mode 3 preflight",
+            event=event,
+            fallback=fallback
+        )
 
-    return run_benchmark_with_memory("preflight_context (full, mocked)", run_preflight, 100, 10)
+    # Hermetic: a throwaway state dir and Mode 3 config, and every seam that
+    # would touch Ollama or the lifecycle worker (readiness probe, selection,
+    # worker spawn, state writes) replaced. Without this a user whose real
+    # ui.api.json is Mode 3 would get a real detached worker and real state.
+    with tempfile.TemporaryDirectory(prefix="ae-bench-mode3-") as tmp:
+        api_file = Path(tmp) / "ui.api.json"
+        api_file.write_text(json.dumps({
+            "version": 2, "api_keys": {}, "connections": {}, "mcp": {},
+            "preflight": {"mode": 3, "provider": "ollama",
+                          "endpoint": "http://127.0.0.1:11434",
+                          "model": "functiongemma:270m"},
+        }), encoding="utf-8")
+        env = {
+            "AGENT_ENHANCEMENTS_STATE_DIR": str(Path(tmp) / "state"),
+            "AGENT_ENHANCEMENTS_API_FILE": str(api_file),
+        }
+        with patch.dict(os.environ, env), \
+                patch('adaptive_preflight._mode3_readiness',
+                      return_value=adaptive_preflight.ProvisionResult(True, "OK")), \
+                patch('adaptive_preflight.run_local_selection',
+                      return_value=mock_selection), \
+                patch('adaptive_preflight._ensure_lifecycle_worker'), \
+                patch('adaptive_preflight._notify_lifecycle_mode_change'), \
+                patch('adaptive_preflight._touch_lifecycle_used'):
+            return run_benchmark_with_memory(
+                "preflight_context (full, mocked)", run_preflight, 100, 10)
 
 
 # =============================================================================

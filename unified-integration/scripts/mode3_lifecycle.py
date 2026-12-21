@@ -75,6 +75,31 @@ OLLAMA_UNLOAD_TIMEOUT = 2.0
 DEFAULT_WORKER_BUDGET_SECONDS = 30.0
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: a loopback listener must not bounce us out."""
+
+    def redirect_request(self, *args, **kwargs):  # noqa: D401
+        return None
+
+
+# Loopback requests must ignore http_proxy/HTTP_PROXY: a proxy cannot reach
+# 127.0.0.1 and would answer 403/502 for a healthy local Ollama.
+_LOOPBACK_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}), _NoRedirectHandler())
+_REAL_URLOPEN = urllib.request.urlopen
+
+
+def _loopback_urlopen(req: Any, timeout: Optional[float] = None) -> Any:
+    """Open a loopback request without proxies or redirects.
+
+    A replaced ``urllib.request.urlopen`` (test instrumentation) is honoured.
+    """
+    current = urllib.request.urlopen
+    if current is not _REAL_URLOPEN:
+        return current(req, timeout=timeout)
+    return _LOOPBACK_OPENER.open(req, timeout=timeout)
+
+
 @dataclass
 class _WorkerConfig:
     """Config snapshot passed to the detached worker via the environment."""
@@ -132,9 +157,11 @@ def _read_state_file(state_dir: Optional[Path] = None) -> Dict[str, Any]:
         return {}
     try:
         with state_file.open('r', encoding='utf-8') as f:
-            return json.load(f)
-    except (json.JSONDecodeError, OSError):
+            data = json.load(f)
+    except (ValueError, OSError):
+        # ValueError covers JSONDecodeError and UnicodeDecodeError.
         return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _write_state_file(data: Dict[str, Any], state_dir: Optional[Path] = None) -> None:
@@ -144,6 +171,11 @@ def _write_state_file(data: Dict[str, Any], state_dir: Optional[Path] = None) ->
     tmp_file = state_file.with_suffix('.tmp')
     with tmp_file.open('w', encoding='utf-8') as f:
         json.dump(data, f, separators=(',', ':'))
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except OSError:
+            pass
     tmp_file.replace(state_file)
 
 
@@ -237,19 +269,34 @@ def notify_mode_change(mode: int,
     """
     if mode == 3:
         # Mode 3 activated: ensure state reflects current config
-        patch: Dict[str, Any] = {
-            "mode": 3,
-            "shutdown_requested": False,
-            "last_used": time.time(),
-        }
-        if snapshot:
-            mode3 = snapshot.get('preflight_mode3', {}) or {}
-            patch["config_fingerprint"] = config_fingerprint(snapshot)
-            for key in ("endpoint", "model"):
-                value = mode3.get(key)
-                if isinstance(value, str) and value:
-                    patch[key] = value
-        write_state(patch, state_dir)
+        # The worker fingerprint is owned by ensure_worker alone: it must keep
+        # describing the config the live worker was spawned with, so a model
+        # swap stays detectable. A restart ensure_worker asked for also keeps
+        # its shutdown request until the old worker has exited.
+        lock_fd = _acquire_lock(_get_state_lock_file(state_dir))
+        try:
+            state = _read_state_file(state_dir)
+            patch: Dict[str, Any] = {
+                "mode": 3,
+                "last_used": time.time(),
+            }
+            if not state.get('worker_restart_requested'):
+                patch["shutdown_requested"] = False
+            if config is not None:
+                for key in ("endpoint", "model"):
+                    value = getattr(config, key, None)
+                    if isinstance(value, str) and value:
+                        patch[key] = value
+            elif snapshot:
+                mode3 = snapshot.get('preflight_mode3', {}) or {}
+                for key in ("endpoint", "model"):
+                    value = mode3.get(key)
+                    if isinstance(value, str) and value:
+                        patch[key] = value
+            state.update(patch)
+            _write_state_file(state, state_dir)
+        finally:
+            _release_lock(lock_fd)
     else:
         # Mode 0/1/2: if we were in Mode 3, request shutdown
         state = read_state(state_dir)
@@ -277,13 +324,44 @@ def touch_used(config: Any, state_dir: Optional[Path] = None) -> None:
 # Public API: Worker management
 # ---------------------------------------------------------------------------
 
+def _pid_command(pid: int) -> Optional[str]:
+    """Best-effort command line of ``pid``; None when it cannot be read."""
+    try:
+        raw = Path('/proc/%d/cmdline' % pid).read_bytes()
+        if raw:
+            return raw.replace(b'\0', b' ').decode('utf-8', 'replace')
+    except OSError:
+        pass
+    try:
+        out = subprocess.run(['ps', '-o', 'command=', '-p', str(pid)],
+                             capture_output=True, text=True, timeout=2)
+        if out.returncode == 0 and out.stdout.strip():
+            return out.stdout.strip()
+    except Exception:
+        pass
+    return None
+
+
 def _is_pid_alive(pid: int) -> bool:
-    """Check if a process with the given PID is still alive."""
+    """Check that ``pid`` is alive and still looks like the lifecycle worker.
+
+    A bare existence check is fooled by PID reuse after a crash or restart
+    (the state file outlives the worker), so a readable command line that
+    does not name this module means the recorded worker is gone.
+    """
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
     try:
         os.kill(pid, 0)  # Signal 0 doesn't kill, just checks existence
-        return True
+    except PermissionError:
+        pass  # Exists, owned by another user: alive, but not ours to verify
     except OSError:
         return False
+    else:
+        command = _pid_command(pid)
+        if command is not None and 'mode3_lifecycle' not in command:
+            return False
+    return True
 
 
 def ensure_worker(config: Any, state_dir: Optional[Path] = None) -> bool:
@@ -301,8 +379,10 @@ def ensure_worker(config: Any, state_dir: Optional[Path] = None) -> bool:
         # Check if worker is already running via PID (atomic within lock)
         existing_pid = state.get('worker_pid')
         if existing_pid and _is_pid_alive(existing_pid):
-            current_fp = state.get('config_fingerprint')
-            if current_fp and current_fp != new_fp:
+            # Compare with the fingerprint the worker was spawned with; only
+            # this function writes it, so notify_mode_change cannot mask a swap.
+            worker_fp = state.get('worker_fingerprint')
+            if worker_fp and worker_fp != new_fp:
                 # Configuration changed (e.g. model swapped). Ask the live
                 # worker to exit; it unloads its model and clears the state.
                 # A replacement cannot start yet: the old worker still holds
@@ -310,6 +390,7 @@ def ensure_worker(config: Any, state_dir: Optional[Path] = None) -> bool:
                 # shutdown_requested, so the first prompt after it exits
                 # spawns the worker for the new fingerprint.
                 state['shutdown_requested'] = True
+                state['worker_restart_requested'] = True
                 _write_state_file(state, state_dir)
             return False
         
@@ -347,6 +428,9 @@ def ensure_worker(config: Any, state_dir: Optional[Path] = None) -> bool:
         # Store worker PID, config identity and fingerprint in state.
         state['worker_pid'] = proc.pid
         state['config_fingerprint'] = new_fp
+        state['worker_fingerprint'] = new_fp
+        state['shutdown_requested'] = False
+        state.pop('worker_restart_requested', None)
         state['endpoint'] = getattr(config, 'endpoint', '')
         state['model'] = getattr(config, 'model', '')
         _write_state_file(state, state_dir)
@@ -389,7 +473,7 @@ def unload_model(config: Optional[Any] = None, state_dir: Optional[Path] = None)
             data=json.dumps(payload).encode(),
             headers={"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=OLLAMA_UNLOAD_TIMEOUT) as resp:
+        with _loopback_urlopen(req, timeout=OLLAMA_UNLOAD_TIMEOUT) as resp:
             resp.read()
     except Exception:
         return False

@@ -65,6 +65,7 @@ successful preflight the candidate cards are replaced, never stacked.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import importlib.util
 import json
 import math
@@ -799,8 +800,15 @@ def parse_selection(payload: Any) -> Selection:
         reason = raw.get("reason", "")
         if not isinstance(reason, str):
             reason = ""
+        item_id = item_id.strip()
+        # A looping selector may repeat an id: keep the first occurrence
+        # (a repeat can only raise it to required) so it renders once.
+        duplicate = next((i for i in items if i.id == item_id), None)
+        if duplicate is not None:
+            duplicate.required = duplicate.required or required
+            continue
         items.append(
-            SelectionItem(id=item_id.strip(), required=required, reason=reason[:120])
+            SelectionItem(id=item_id, required=required, reason=reason[:120])
         )
 
     queries: List[str] = []
@@ -1236,14 +1244,14 @@ def resolve_api_key(config: ModelConfig, snapshot: Optional[Dict[str, Any]] = No
     """Mode 2 key from ui.api.json ``api_keys[config.api_key_ref]``.
 
     One key per prompt, chosen by the shared credential pool (round-robin
-    across the reference's keys). Shell environment variables, keyrings,
-    key files and model.json are never consulted; the key never enters
+    across the reference's keys, persisted across hook processes). Shell
+    environment variables, keyrings, key files and model.json are never consulted; the key never enters
     the selector prompt or the main-agent context.
     """
     api = _api_config()
     if snapshot is None:
         snapshot, _ = api.read_config()
-    return api.select_key_for_request(config.api_key_ref, {
+    return api.select_key_across_processes(config.api_key_ref, {
         "api_keys": snapshot.get("api_keys", {}),
     })
 
@@ -1261,6 +1269,32 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _is_loopback_url(url: str) -> bool:
+    """True when ``url`` targets a loopback literal or ``localhost``."""
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _build_opener(url: str) -> urllib.request.OpenerDirector:
+    """No-redirect opener; loopback targets never use the env proxy.
+
+    urllib does not bypass loopback for http_proxy without no_proxy, which
+    would leak Mode 3 prompts to the proxy and break local readiness.
+    """
+    handlers: List[Any] = [_NoRedirectHandler()]
+    if _is_loopback_url(url):
+        handlers.insert(0, urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers)
+
+
 def _request_json(url: str, headers: Dict[str, str], payload: Dict[str, Any],
                   timeout: float) -> Any:
     """Perform one bounded HTTP request in the selector transport process."""
@@ -1272,7 +1306,7 @@ def _request_json(url: str, headers: Dict[str, str], payload: Dict[str, Any],
                  **headers},
         method="POST",
     )
-    opener = urllib.request.build_opener(_NoRedirectHandler())
+    opener = _build_opener(url)
     try:
         with opener.open(request, timeout=timeout) as response:
             limit = 1024 * 1024
@@ -1655,9 +1689,9 @@ def mode3_fast_readiness(config: ModelConfig) -> ProvisionResult:
     if not _valid_ollama_endpoint(config.endpoint):
         return ProvisionResult(False, "invalid endpoint (non-loopback)")
     try:
-        opener = urllib.request.build_opener(_NoRedirectHandler())
-        with opener.open(config.endpoint.rstrip("/") + "/api/tags",
-                         timeout=0.5) as response:
+        tags_url = config.endpoint.rstrip("/") + "/api/tags"
+        opener = _build_opener(tags_url)
+        with opener.open(tags_url, timeout=0.5) as response:
             data = json.loads(response.read(1024 * 1024).decode("utf-8"))
     except Exception as exc:  # noqa: BLE001 - readiness is advisory
         return ProvisionResult(False, f"service unavailable: {type(exc).__name__}")

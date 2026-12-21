@@ -97,10 +97,12 @@ SECRET_PATTERN = re.compile(
     r"|fc-[a-f0-9]{24,}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{20,}"
     r"|hf_[A-Za-z0-9]{30,}|gsk_[A-Za-z0-9]{30,}|xai-[A-Za-z0-9]{30,}"
     r"|npm_[A-Za-z0-9]{36}|[sr]k_live_[A-Za-z0-9]{16,}"
-    r"|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})"
-    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"
+    r"|eyJ[A-Za-z0-9_-]{8,4096}\.eyJ[A-Za-z0-9_-]{8,4096}\.[A-Za-z0-9_-]{8,4096})"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]{0,8192}?-----END [A-Z ]*PRIVATE KEY-----"
     r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"
-    r"|(?i:\b(?:Bearer|Basic)\s+[^\s\"',}]+)"
+    # Credential-shaped only: a digit anywhere or 16+ characters, so prose
+    # such as "a basic python parser" keeps its words.
+    r"|(?i:\b(?:Bearer|Basic)\s+(?=[^\s\"',}]*\d|[^\s\"',}]{16})[^\s\"',}]{6,})"
     r"|(?i:(?:api[_-]?key|access[_-]?token|password|secret|authorization)"
     r"[\"']?\s*[:=]\s*[\"']?(?:(?:Bearer|Basic)\s+)?[^\s\"',}]+)"
 )
@@ -115,8 +117,9 @@ _cooldown: dict[str, float] = {}
 
 def config_path() -> Path:
     """Allow isolated test installations without changing the canonical default."""
+    # `or`: an exported-but-empty variable must not resolve to Path('') == '.'.
     return Path(
-        os.environ.get("AGENT_ENHANCEMENTS_API_FILE", ROOT / "ui.api.json")
+        os.environ.get("AGENT_ENHANCEMENTS_API_FILE") or ROOT / "ui.api.json"
     ).expanduser()
 
 
@@ -124,15 +127,55 @@ def initialize() -> Path:
     """Create the private empty template once; preserve every user edit."""
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    template = TEMPLATE.read_text(encoding="utf-8")
     try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        if not path.is_symlink():
-            path.chmod(0o600)
+        existing = path.lstat()
+    except FileNotFoundError:
+        existing = None
+    if existing is not None:
+        if stat.S_ISREG(existing.st_mode):
+            if existing.st_size == 0:
+                # A zero-byte file is an interrupted creation, not a user edit.
+                _publish_template(path, template, replace_empty=True)
+            else:
+                path.chmod(0o600)
+        # Symlinks and directories are never chmod-ed (a directory would
+        # lose its x bit); the readers report them as invalid.
         return path
-    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-        stream.write(TEMPLATE.read_text(encoding="utf-8"))
+    _publish_template(path, template)
     return path
+
+
+def _publish_template(path: Path, template: str, *, replace_empty: bool = False) -> None:
+    """Write the template to a private temp file, then publish atomically.
+
+    The target appears complete or not at all; an existing target is never
+    overwritten (os.link fails) unless it is a zero-byte leftover.
+    """
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".ui-api-")
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as stream:
+            stream.write(template)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if replace_empty:
+            try:
+                current = path.lstat()
+                if stat.S_ISREG(current.st_mode) and current.st_size == 0:
+                    os.replace(temporary, path)
+            except FileNotFoundError:
+                os.link(temporary, path)
+        else:
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                pass
+    finally:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict:
@@ -316,6 +359,45 @@ def select_key_for_request(name: str, config: dict | None = None) -> str:
     return candidates[0] if candidates else ""
 
 
+def _rotation_file() -> Path:
+    return config_path().parent / ".ui-api-rotation.json"
+
+
+def select_key_across_processes(name: str, config: dict | None = None) -> str:
+    """Round-robin that survives short-lived processes (one hook = one process).
+
+    The per-process pointer restarts at key 0 in every hook, so extra keys
+    were never used. A small gitignored counter file (indexes only, no key
+    material) next to the configuration advances once per call. Any storage
+    problem falls back to the in-process pool.
+    """
+    available = keys(name, config)
+    if len(available) < 2:
+        return select_key_for_request(name, config)
+    path = _rotation_file()
+    try:
+        state: Any = json.loads(path.read_text(encoding="utf-8"))
+        counter = state.get(name) if isinstance(state, dict) else None
+    except (OSError, ValueError):
+        state, counter = {}, None
+    if not isinstance(state, dict):
+        state = {}
+    if type(counter) is not int or counter < 0:
+        counter = 0
+    state[name] = (counter + 1) % 1_000_000
+    try:
+        _write_private_atomic(path, json.dumps(state))
+    except OSError:
+        return select_key_for_request(name, config)
+    start = counter % len(available)
+    now = time.monotonic()
+    with _pool_lock:
+        for key in available[start:] + available[:start]:
+            if _cooldown.get(_digest(name, key), 0.0) <= now:
+                return key
+    return ""
+
+
 def report_key_failure(name: str, key: str, cooldown_seconds: float) -> None:
     """Pause one key after a key-specific failure (bounded to 1-300 s)."""
     if not key:
@@ -390,7 +472,18 @@ def external_command(command: list[str]) -> list[str]:
 
 
 def external_launch_blocker(command: list[str]) -> str:
-    """Validate a local launch entry point without executing package runners."""
+    """Validate a local launch entry point without executing package runners.
+
+    An unresolvable path (ENAMETOOLONG, EACCES, ELOOP) means the entry point
+    cannot be launched; report it instead of raising into every caller.
+    """
+    try:
+        return _external_launch_blocker(command)
+    except (OSError, ValueError):
+        return "executable_not_installed"
+
+
+def _external_launch_blocker(command: list[str]) -> str:
     if not command[0] or any("\0" in arg for arg in command):
         return "invalid_launch_command"
     executable = Path(command[0]).name.removesuffix(".cmd").removesuffix(".exe")
@@ -609,6 +702,7 @@ def migrate(legacy_dir: Path | None = None) -> dict:
         # Non-secret settings could be readable by other users in old installs.
         legacy = _read_legacy_text(directory / "model.json", private=False)
         preflight: dict[str, Any] | None = None
+        migrated_mode2: dict[str, Any] | None = None
         if legacy is not None:
             try:
                 old = json.loads(legacy, object_pairs_hook=_unique_object)
@@ -616,19 +710,23 @@ def migrate(legacy_dir: Path | None = None) -> dict:
                 old = None
                 report["legacy_model_json"] = "invalid_not_imported"
             if isinstance(old, dict):
-                # AE-003 renumbered custom mode 2 -> 1 and removed the old
-                # native mode 1. Never emit a mode the runtime rejects.
+                # Legacy mode 2 was the custom endpoint, which is still
+                # runtime Mode 2 (Mode 1 is the native host model). Its
+                # settings go to the schema's "preflight_mode2" section.
+                # Never emit a mode the runtime rejects.
                 try:
                     legacy_mode = int(old.get("adaptive_preflight_mode", 0))
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     legacy_mode = 0
-                preflight = {
-                    "mode": 1 if legacy_mode == 2 else 0,
-                    "sdk": old.get("sdk", ""),
-                    "endpoint": old.get("endpoint", ""),
-                    "model": old.get("model", ""),
-                    "api_key_ref": PREFLIGHT_KEY_REF,
-                }
+                preflight = {"mode": 2 if legacy_mode == 2 else 0}
+                if legacy_mode == 2:
+                    mode2 = {
+                        field: old.get(field)
+                        for field in ("sdk", "endpoint", "model")
+                        if isinstance(old.get(field), str) and old.get(field)
+                    }
+                    mode2["api_key_ref"] = PREFLIGHT_KEY_REF
+                    migrated_mode2 = mode2
                 report["legacy_model_json"] = "imported"
         key_text = _read_legacy_text(directory / "preflight.key")
         legacy_key = next(
@@ -641,6 +739,14 @@ def migrate(legacy_dir: Path | None = None) -> dict:
                 report["legacy_preflight_key"] = "imported"
         if preflight is not None:
             doc["preflight"] = preflight
+            if migrated_mode2 is not None:
+                # The template carries default mode-2 values; the user's
+                # legacy settings win over them (and only them).
+                existing = doc.get("preflight_mode2")
+                doc["preflight_mode2"] = {
+                    **(existing if isinstance(existing, dict) else {}),
+                    **migrated_mode2,
+                }
         if preflight is not None or legacy_key:
             changed = imported = True
 

@@ -23,8 +23,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -198,6 +200,30 @@ def print_bootstrap() -> int:
     return 0
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write via a same-directory temp file and os.replace so concurrent
+    readers never observe a truncated or partial file."""
+    if path.is_symlink():
+        path = path.resolve()
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.chmod(tmp_name, path.stat().st_mode & 0o777)
+        except OSError:
+            os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--print", dest="print_map", action="store_true",
@@ -255,14 +281,12 @@ def main() -> int:
         == {key: value for key, value in document.items() if key not in volatile}
     )
     if not unchanged:
-        out_json.write_text(
-            json.dumps(document, indent=2) + "\n", encoding="utf-8"
-        )
+        _atomic_write_text(out_json, json.dumps(document, indent=2) + "\n")
     if args.text_out:
         text_path = Path(args.text_out)
         text_path.parent.mkdir(parents=True, exist_ok=True)
         if not text_path.is_file() or text_path.read_text(encoding="utf-8") != text:
-            text_path.write_text(text, encoding="utf-8")
+            _atomic_write_text(text_path, text)
     if not args.quiet:
         print(f"library map: {cost} tokens (budget {MAX_BOOTSTRAP}) -> {out_json}")
         print(f"rendered text: {len(text)} chars")

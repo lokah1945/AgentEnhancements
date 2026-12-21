@@ -28,7 +28,9 @@ unified-integration/skills/agent-registry.json and rebuilt by setup.sh.
 import json
 import os
 import re
+import shlex
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -302,6 +304,19 @@ BUILT_IN_CAPABILITIES = [
 _DIRECTORY_PREFIX = re.compile(r"(?<![\w:/])(?:[A-Za-z]:[\\/]|(?:~|\.\.?)?/)(?:[\w.+@%-]+[\\/])+")
 
 
+# Scoring cost is O(skills x distinct tokens); an unbounded paste (stack trace,
+# log) would stall the 10 s UserPromptSubmit hook. Match adaptive_preflight.
+MAX_QUERY_CHARS = 2000
+MAX_QUERY_TOKENS = 64
+
+
+def _bounded_query(query: str) -> Tuple[str, List[str]]:
+    """Return (query text, distinct ordered tokens) with bounded size."""
+    text = _DIRECTORY_PREFIX.sub("", (query or "")[:MAX_QUERY_CHARS])
+    tokens = list(dict.fromkeys(_tokenize(text)))[:MAX_QUERY_TOKENS]
+    return text, tokens
+
+
 def _tokenize(text: str) -> List[str]:
     """Lowercase word tokens for scoring, minus stop words."""
     normalized = re.sub(r"\bperangkat\s+lunak\b", "software", (text or "").casefold())
@@ -309,20 +324,58 @@ def _tokenize(text: str) -> List[str]:
             if t not in STOP_WORDS]
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write via a same-directory temp file and os.replace so concurrent
+    readers never observe a truncated or partial file."""
+    if path.is_symlink():
+        path = path.resolve()
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.chmod(tmp_name, path.stat().st_mode & 0o777)
+        except OSError:
+            os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def _read_json(path: Path, default: Any) -> Any:
     """Read a JSON file, returning default when missing or invalid."""
     try:
         with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, json.JSONDecodeError):
+            data = json.load(f)
+    except (OSError, ValueError, RecursionError):
         return default
+    # Every caller expects a JSON object; a damaged file that parses to a
+    # list/scalar must not crash discovery.
+    return data if isinstance(data, dict) else default
+
+
+def _dict_items(value: Any) -> List[Dict[str, Any]]:
+    """Only the dict members of a list value; anything else yields nothing."""
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
+def _list_field(value: Any) -> List[Any]:
+    return value if isinstance(value, list) else []
 
 
 def load_skill_entries() -> List[Dict[str, Any]]:
     """Skill entries derived from the unified skills index."""
     index = _read_json(SKILLS_INDEX, {})
     entries: List[Dict[str, Any]] = []
-    for skill in index.get("skills", []):
+    for skill in _dict_items(index.get("skills")):
         name = skill.get("name") or ""
         if not name:
             continue
@@ -335,7 +388,7 @@ def load_skill_entries() -> List[Dict[str, Any]]:
             "category": skill.get("category", "general"),
             "description": skill.get("description", ""),
             "when_to_use": skill.get("when_to_use", ""),
-            "tags": skill.get("tags", []),
+            "tags": _list_field(skill.get("tags")),
             "path": skill.get("path", ""),
             "source_path": skill.get("source_path", ""),
             "natively_linked_by_default": source in DEFAULT_NATIVE_SOURCES,
@@ -360,20 +413,25 @@ def load_plugin_entries(host: Optional[str] = None) -> List[Dict[str, Any]]:
     entries: List[Dict[str, Any]] = []
     current_host = host or get_current_host()
 
-    for plugin in catalog.get("skills", []):
+    for plugin in _dict_items(catalog.get("skills")):
         name = plugin.get("name") or plugin.get("slug") or ""
         if not name:
             continue
 
         # Host eligibility filtering
         host_eligibility = plugin.get("host_eligibility", SUPPORTED_HOSTS)
+        if not isinstance(host_eligibility, list):
+            host_eligibility = SUPPORTED_HOSTS
         if current_host and current_host not in host_eligibility:
             continue
 
         # Provenance object
+        source_url = plugin.get("source_url")
+        source_url = source_url if isinstance(source_url, str) else ""
+        url_parts = source_url.rstrip("/").split("/")
         provenance = plugin.get("provenance", {
             "type": "external-plugin",
-            "vendor": plugin.get("source_url", "").split("/")[-2] if plugin.get("source_url") else "unknown",
+            "vendor": url_parts[-2] if len(url_parts) >= 2 else "unknown",
             "license": plugin.get("source_license", ""),
             "upstream_url": plugin.get("source_url", ""),
             "vendored": plugin.get("vendored", False)
@@ -387,13 +445,13 @@ def load_plugin_entries(host: Optional[str] = None) -> List[Dict[str, Any]]:
             "source": "plugin-catalog",
             "category": plugin.get("category", ""),
             "status": plugin.get("status", ""),
-            "description": ", ".join(plugin.get("trigger_keywords", [])),
-            "trigger_keywords": plugin.get("trigger_keywords", []),
-            "best_for": plugin.get("best_for", []),
+            "description": ", ".join(str(k) for k in _list_field(plugin.get("trigger_keywords"))),
+            "trigger_keywords": _list_field(plugin.get("trigger_keywords")),
+            "best_for": _list_field(plugin.get("best_for")),
             "path": plugin.get("guide_path", ""),
             "source_url": plugin.get("source_url", ""),
             "vendored": plugin.get("vendored", False),
-            "mcp_servers": plugin.get("mcp_servers", []),
+            "mcp_servers": _list_field(plugin.get("mcp_servers")),
             "activation": "load the SKILL.md integration guide on demand",
             "is_guide_only": plugin.get("is_guide_only", True),
             "host_eligibility": host_eligibility,
@@ -407,7 +465,7 @@ def load_mcp_entries() -> List[Dict[str, Any]]:
     from api_config import BUILTINS
     roadmap = _read_json(MCP_JSON, {})
     entries: List[Dict[str, Any]] = []
-    for server in roadmap.get("servers", []):
+    for server in _dict_items(roadmap.get("servers")):
         sid = server.get("id") or ""
         if not sid:
             continue
@@ -450,7 +508,7 @@ def load_capability_entries() -> List[Dict[str, Any]]:
     entries = []
     for cap in BUILT_IN_CAPABILITIES:
         entry = dict(cap)
-        entry["usage"] = entry["usage"].format(unified=str(UNIFIED_DIR))
+        entry["usage"] = entry["usage"].format(unified=shlex.quote(str(UNIFIED_DIR)))
         # Add provenance to built-in capabilities
         entry["provenance"] = {
             "type": "ae-builtin",
@@ -691,8 +749,7 @@ def rank_entries(entries: List[Dict[str, Any]], query: str,
     """
     # Directory names describe the checkout, not the task. Keep the filename
     # and extension, which can still be useful signals for format skills.
-    query = _DIRECTORY_PREFIX.sub("", query or "")
-    tokens = _tokenize(query)
+    query, tokens = _bounded_query(query)
     query_lower = query.lower()
     if not tokens:
         return []
@@ -735,7 +792,9 @@ def cmd_build(out_path: Optional[str] = None, quiet: bool = False) -> int:
     # Live CLI queries still resolve their own absolute installation path.
     for entry in entries:
         if "usage" in entry:
-            entry["usage"] = entry["usage"].replace(str(UNIFIED_DIR), "unified-integration")
+            entry["usage"] = entry["usage"].replace(
+                shlex.quote(str(UNIFIED_DIR)), "unified-integration"
+            ).replace(str(UNIFIED_DIR), "unified-integration")
     registry = {
         "version": "1.0",
         "description": "Unified capability registry: skills, plugins, MCP "
@@ -767,8 +826,7 @@ def cmd_build(out_path: Optional[str] = None, quiet: bool = False) -> int:
                 print(f"  skills={by_type.get('skill', 0)} plugins={by_type.get('plugin', 0)} "
                       f"mcp={by_type.get('mcp', 0)} capabilities={by_type.get('capability', 0)}")
             return 0
-    with open(target, "w", encoding="utf-8") as f:
-        json.dump(registry, f, indent=2)
+    _atomic_write_text(target, json.dumps(registry, indent=2))
     if not quiet:
         print(f"Registry built: {len(entries)} entries -> {target}")
         print(f"  skills={by_type.get('skill', 0)} plugins={by_type.get('plugin', 0)} "
@@ -803,10 +861,14 @@ def _skill_readiness(entry: Dict[str, Any]) -> Dict[str, str]:
     if not files:
         return {"ready": "no", "blocker": "skill_file_unavailable"}
     if entry.get("natively_linked_by_default"):
-        targets = os.environ.get(
-            "AGENT_SKILLS_NATIVE_TARGETS",
-            f"{Path.home() / '.claude' / 'skills'}:{Path.home() / '.agents' / 'skills'}",
-        ).split(":")
+        targets_env = os.environ.get("AGENT_SKILLS_NATIVE_TARGETS")
+        if targets_env is None:
+            try:
+                home = Path.home()
+                targets_env = f"{home / '.claude' / 'skills'}:{home / '.agents' / 'skills'}"
+            except (RuntimeError, KeyError, OSError):
+                targets_env = ""  # no resolvable home: skip the native-target check
+        targets = targets_env.split(":")
         for base in targets:
             if not base:
                 continue
@@ -1030,7 +1092,7 @@ def cmd_map(task: str, limit: int = 8, as_json: bool = False) -> int:
 
     matched_plugin_slugs = {e.get("slug") or e.get("name", "") for _, e in ranked_plugins}
     mcp_scored = []
-    weights_map = token_weights(_tokenize(_DIRECTORY_PREFIX.sub("", task)))
+    weights_map = token_weights(_bounded_query(task)[1])
     for entry in mcps:
         score = score_mcp(entry, weights_map)
         if any(slug in entry.get("for_plugins", []) for slug in matched_plugin_slugs):
@@ -1315,15 +1377,37 @@ def main(argv: List[str]) -> int:
 
     command, rest = args[0], args[1:]
 
+    value_flags = ("--type", "--limit", "--out", "--source")
+    bool_flags = ("--json", "--catalog", "--quiet")
+    flag_values: Dict[str, str] = {}
+    present_flags = set()
+    positional: List[str] = []
+    i = 0
+    while i < len(rest):
+        item = rest[i]
+        i += 1
+        if item == "--":
+            # End of options: everything after is query text.
+            positional.extend(rest[i:])
+            break
+        name, eq, inline = item.partition("=")
+        if name in value_flags:
+            if eq:
+                flag_values.setdefault(name, inline)
+            elif i < len(rest):
+                flag_values.setdefault(name, rest[i])
+                i += 1
+        elif item in bool_flags:
+            present_flags.add(item)
+        else:
+            # Unknown "--word" is query text, not a dropped flag.
+            positional.append(item)
+
     def has_flag(flag: str) -> bool:
-        return flag in rest
+        return flag in present_flags
 
     def flag_value(flag: str, default: str) -> str:
-        try:
-            i = rest.index(flag)
-            return rest[i + 1]
-        except (ValueError, IndexError):
-            return default
+        return flag_values.get(flag, default)
 
     def int_flag(flag: str, default: int) -> int:
         """Parse a positive integer flag; raise ValueError with a clear message."""
@@ -1338,17 +1422,9 @@ def main(argv: List[str]) -> int:
 
     def positional_text() -> str:
         """Keep filter/limit values out of the natural-language relevance query."""
-        values = {"--type", "--limit", "--out", "--source"}
-        parts = []
-        skip = False
-        for item in rest:
-            if skip:
-                skip = False
-            elif item in values:
-                skip = True
-            elif not item.startswith("--"):
-                parts.append(item)
-        return " ".join(parts)
+        # Undecodable argv bytes arrive as lone surrogates that no output
+        # encoding can write; degrade them to U+FFFD once, here.
+        return " ".join(positional).encode("utf-8", "replace").decode("utf-8")
 
     if command == "build":
         return cmd_build(

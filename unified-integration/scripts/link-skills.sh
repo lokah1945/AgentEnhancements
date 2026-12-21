@@ -54,6 +54,33 @@ log_info()  { [ "$QUIET" = "1" ] || echo -e "\033[0;34m[link-skills]\033[0m $1";
 log_warn()  { echo -e "\033[1;33m[link-skills:WARN]\033[0m $1" >&2; }
 log_error() { echo -e "\033[0;31m[link-skills:ERROR]\033[0m $1" >&2; }
 
+# Symlinks are resolved relative to their own directory, so the registry path
+# must be absolute (and slash-normalized for the ownership patterns).
+case "$SKILLS_DIR" in
+    /*) ;;
+    *)
+        SKILLS_DIR="$(cd "$SKILLS_DIR" 2>/dev/null && pwd)" || {
+            log_error "AGENT_SKILLS_DIR not found: ${AGENT_SKILLS_DIR:-}"
+            exit 1
+        }
+        ;;
+esac
+while [ "${#SKILLS_DIR}" -gt 1 ] && [ "${SKILLS_DIR%/}" != "$SKILLS_DIR" ]; do
+    SKILLS_DIR="${SKILLS_DIR%/}"
+done
+
+# A registry-owned link points into this registry, or (when dangling) into
+# the by-category tree of a previous checkout. $1 = link target, $2 = link path.
+is_owned_link() {
+    case "$1" in
+        "$SKILLS_DIR"/*) return 0 ;;
+        */unified-integration/skills/by-category/*/*)
+            if [ ! -e "$2" ]; then return 0; fi
+            ;;
+    esac
+    return 1
+}
+
 # ---------------------------------------------------------------------------
 # Resolve "name<TAB>category" pairs from the unified index.
 # mode: sources | names | all
@@ -160,13 +187,12 @@ unlink_named() {
         if [ -L "$dst" ]; then
             local current
             current="$(readlink "$dst" 2>/dev/null || true)"
-            case "$current" in
-                "$SKILLS_DIR"/*)
-                    rm -f "$dst"
-                    [ "$QUIET" = "1" ] || log_info "unlinked $target/$name"
-                    ;;
-                *) log_warn "keep $target/$name: not owned by this registry" ;;
-            esac
+            if is_owned_link "$current" "$dst"; then
+                rm -f "$dst"
+                [ "$QUIET" = "1" ] || log_info "unlinked $target/$name"
+            else
+                log_warn "keep $target/$name: not owned by this registry"
+            fi
         fi
     done
 }
@@ -188,12 +214,10 @@ show_status() {
             if [ -L "$entry" ]; then
                 local current
                 current="$(readlink "$entry" 2>/dev/null || true)"
-                case "$current" in
-                    "$SKILLS_DIR"/*)
-                        ours=$((ours + 1))
-                        echo "  [ours] $(basename "$entry") -> $current"
-                        ;;
-                esac
+                if is_owned_link "$current" "$entry"; then
+                    ours=$((ours + 1))
+                    echo "  [ours] $(basename "$entry") -> $current"
+                fi
             fi
         done
         echo "  entries: $total, managed by AgentEnhancements: $ours"
@@ -212,29 +236,38 @@ audit_install() {
     for target in "${TARGETS[@]}"; do
         [ -d "$target" ] || continue
         local ours=0 stale=0 entry
+        local migrate_blocked=0
         local stale_names=""
         local -a stale_paths=()
         for entry in "$target"/*; do
             [ -L "$entry" ] || continue
             local current
             current="$(readlink "$entry" 2>/dev/null || true)"
-            case "$current" in
-                "$SKILLS_DIR"/*)
-                    ours=$((ours + 1))
-                    if [ ! -e "$entry" ]; then
-                        stale=$((stale + 1))
-                        stale_names="$stale_names $(basename "$entry")"
-                        stale_paths+=("$entry")
-                    fi
-                    ;;
-            esac
+            if is_owned_link "$current" "$entry"; then
+                ours=$((ours + 1))
+                if [ ! -e "$entry" ]; then
+                    stale=$((stale + 1))
+                    stale_names="$stale_names $(basename "$entry")"
+                    stale_paths+=("$entry")
+                fi
+            fi
         done
         if [ "$ours" -gt 50 ]; then
             findings=$((findings + 1))
             log_warn "$target: $ours registry-owned links - full-catalog exposure"
             log_warn "  (native metadata for every linked skill enters each session;"
             log_warn "   the default profile links task-observer and Superpowers)."
+            local keep_list=""
             if [ "$migrate" = "yes" ]; then
+                # Resolve the keep-list up front: a failing process
+                # substitution is invisible to set -e, so an unreadable
+                # index would otherwise park nothing and unlink everything.
+                if ! keep_list="$(resolve_skills sources "$DEFAULT_SOURCES")" || [ -z "$keep_list" ]; then
+                    log_warn "  cannot resolve the default set (index missing, unreadable or empty); not migrating $target"
+                    migrate_blocked=1
+                fi
+            fi
+            if [ "$migrate" = "yes" ] && [ "$migrate_blocked" = "0" ]; then
                 log_info "  migrating: unlinking all but the default set..."
                 # Park each default-set link under a dot-prefixed name the
                 # removal glob cannot see. A park failure (slot conflict,
@@ -254,15 +287,15 @@ audit_install() {
                             continue
                         fi
                     fi
-                done < <(resolve_skills sources "$DEFAULT_SOURCES")
+                done <<< "$keep_list"
                 local entry2
                 for entry2 in "$target"/*; do
                     [ -L "$entry2" ] || continue
                     local cur
                     cur="$(readlink "$entry2" 2>/dev/null || true)"
-                    case "$cur" in
-                        "$SKILLS_DIR"/*) rm -f "$entry2" ;;
-                    esac
+                    if is_owned_link "$cur" "$entry2"; then
+                        rm -f "$entry2"
+                    fi
                 done
                 local keep2
                 for keep2 in "$target"/.ae-keep-*; do
@@ -277,7 +310,7 @@ audit_install() {
                     mv "$keep2" "$target/$base" || log_warn "  restore failed: $keep2"
                 done
                 log_info "  migrated: default set kept, others unlinked"
-            else
+            elif [ "$migrate" != "yes" ]; then
                 log_info "  run with --migrate to keep only the default set"
             fi
         fi
@@ -374,7 +407,11 @@ done
 
 # Resolve link targets (colon-separated override supported)
 TARGETS=()
-IFS=':' read -r -a RAW_TARGETS <<< "${AGENT_SKILLS_NATIVE_TARGETS:-$HOME/.claude/skills:$HOME/.agents/skills:$HOME/.codex/skills:$HOME/.config/opencode/skills}"
+if [ -z "${AGENT_SKILLS_NATIVE_TARGETS:-}" ] && [ -z "${HOME:-}" ]; then
+    log_error "HOME is not set; set HOME or AGENT_SKILLS_NATIVE_TARGETS"
+    exit 2
+fi
+IFS=':' read -r -a RAW_TARGETS <<< "${AGENT_SKILLS_NATIVE_TARGETS:-${HOME:-}/.claude/skills:${HOME:-}/.agents/skills:${HOME:-}/.codex/skills:${HOME:-}/.config/opencode/skills}"
 for t in "${RAW_TARGETS[@]}"; do
     [ -n "$t" ] && TARGETS+=("$t")
 done
@@ -410,6 +447,19 @@ if [ "$ACTION" = "unlink" ]; then
             [ -n "$name" ] || continue
             unlink_named "$name"
         done <<< "$UNLINK_NAMES"
+        # Names dropped from (or renamed in) the current index leave owned
+        # symlinks behind; sweep each target for registry-owned links too.
+        for utarget in "${TARGETS[@]}"; do
+            [ -d "$utarget" ] || continue
+            for uentry in "$utarget"/*; do
+                [ -L "$uentry" ] || continue
+                ucur="$(readlink "$uentry" 2>/dev/null || true)"
+                if is_owned_link "$ucur" "$uentry"; then
+                    rm -f -- "$uentry"
+                    [ "$QUIET" = "1" ] || log_info "unlinked $uentry"
+                fi
+            done
+        done
     fi
     log_info "unlink complete (only registry-owned symlinks were removed)"
     exit 0

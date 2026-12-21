@@ -11,9 +11,20 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _env_path(name: str, default, absolute: bool = True) -> Path:
+    """Resolve an env-provided path: empty counts as unset, relative is refused
+    so state never lands in whatever directory the agent happened to start in.
+    absolute=False leaves a relative value for its consumer to reject (the
+    task observer does, and degrades gracefully)."""
+    path = Path(os.environ.get(name) or default).expanduser()
+    if absolute and not path.is_absolute():
+        raise ValueError(f'{name} must be absolute')
+    return path
+
+
 def state_root() -> Path:
     """Use this checkout, with an explicit override for isolated fixtures."""
-    path = Path(os.environ.get('AGENT_ENHANCEMENTS_STATE_DIR', ROOT / '.agentenhancements')).expanduser()
+    path = Path(os.environ.get('AGENT_ENHANCEMENTS_STATE_DIR') or ROOT / '.agentenhancements').expanduser()
     if not path.is_absolute():
         raise ValueError('AE state directory must be absolute')
     return path
@@ -21,7 +32,7 @@ def state_root() -> Path:
 
 def memory_root() -> Path:
     """Keep explicit memory overrides compatible with isolated installations."""
-    return Path(os.environ.get('AGENT_MEMORY_ROOT', state_root() / 'memory')).expanduser()
+    return _env_path('AGENT_MEMORY_ROOT', state_root() / 'memory')
 
 
 def config_root() -> Path:
@@ -50,10 +61,9 @@ def validate_installation_scope() -> None:
     """
     paths = [state_root(), memory_root(), ROOT / 'headroom/target',
              ROOT / 'headroom/target/release/headroom',
-             Path(os.environ.get('AGENT_ENHANCEMENTS_API_FILE', ROOT / 'ui.api.json')).expanduser()]
-    observer = os.environ.get('TASK_OBSERVER_WORKSPACE')
-    if observer:
-        paths.append(Path(observer).expanduser())
+             _env_path('AGENT_ENHANCEMENTS_API_FILE', ROOT / 'ui.api.json')]
+    if os.environ.get('TASK_OBSERVER_WORKSPACE'):
+        paths.append(_env_path('TASK_OBSERVER_WORKSPACE', '', absolute=False))
     headroom = os.environ.get('HEADROOM_BIN')
     if headroom:
         paths.append(Path(shutil.which(headroom) or headroom).expanduser())
@@ -64,7 +74,11 @@ def validate_installation_scope() -> None:
         for p in external:
             env_var = None
             for var in allowed_external:
-                if os.environ.get(var) and Path(os.environ[var]).expanduser().resolve() == p.resolve():
+                value = os.environ.get(var)
+                if var == 'HEADROOM_BIN' and value:
+                    # paths[] holds the PATH-resolved binary for a bare name.
+                    value = shutil.which(value) or value
+                if value and Path(value).expanduser().resolve() == p.resolve():
                     env_var = var
                     break
             if env_var:
@@ -80,8 +94,8 @@ def environment() -> dict[str, str]:
     return {
         'AGENT_ENHANCEMENTS_STATE_DIR': str(root),
         'AGENT_MEMORY_ROOT': str(memory_root()),
-        'AGENT_ENHANCEMENTS_API_FILE': str(Path(os.environ.get('AGENT_ENHANCEMENTS_API_FILE', ROOT / 'ui.api.json')).expanduser()),
-        'TASK_OBSERVER_WORKSPACE': str(Path(os.environ.get('TASK_OBSERVER_WORKSPACE', memory_root() / 'task-observer')).expanduser()),
+        'AGENT_ENHANCEMENTS_API_FILE': str(_env_path('AGENT_ENHANCEMENTS_API_FILE', ROOT / 'ui.api.json')),
+        'TASK_OBSERVER_WORKSPACE': str(_env_path('TASK_OBSERVER_WORKSPACE', memory_root() / 'task-observer', absolute=False)),
         'HEADROOM_BIN': os.environ.get('HEADROOM_BIN', str(ROOT / 'headroom/target/release/headroom')),
         'XDG_CACHE_HOME': str(cache),
         'UV_CACHE_DIR': str(cache / 'uv'),

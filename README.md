@@ -635,14 +635,16 @@ model before the main agent's first inference. Off by default; configured in
 the `preflight` section of the private `ui.api.json` with:
 
 - mode 0 (off; default discovery cards)
-- mode 1 (native - uses host agent's own model automatically)
-- mode 2 (custom OpenAI- or Anthropic-compatible endpoint)
-- mode 3 (local Ollama - auto-provisions)
+- mode 1 (native - the host agent's own model picks from the same cards)
+- mode 2 (custom OpenAI- or Anthropic-compatible HTTPS endpoint)
+- mode 3 (local Ollama on loopback - provisions in the background)
 
 The selector returns typed registry IDs; AE validates identity and readiness
 locally and renders a bounded package (≤400 tokens) that replaces the candidate
 cards. Every failure path — timeout, invalid output, unavailable capability —
-falls back to the default cards for that turn. See
+falls back to the default cards for that turn, and invalid Mode 2/3 settings
+fail closed to Mode 0. Check the live state with
+`python3 unified-integration/scripts/adaptive_preflight.py --status x y`. See
 [docs/ADAPTIVE_PREFLIGHT.md](docs/ADAPTIVE_PREFLIGHT.md) for the full contract.
 
 All agent configurations are written in each tool's native format — see the

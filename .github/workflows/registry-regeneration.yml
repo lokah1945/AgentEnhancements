@@ -107,6 +107,9 @@ jobs:
           echo "No drift detected - registry is up to date"
 
       - name: Upload registry artifacts
+        # Also upload after a failed drift check: those regenerated files are
+        # exactly what the drift error tells the contributor to commit.
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: registry-files

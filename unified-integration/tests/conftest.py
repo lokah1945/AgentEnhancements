@@ -16,6 +16,12 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+# Never let a test inherit the host agent's real config/memory locations.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from helpers import isolate_host_environment  # noqa: E402
+
+isolate_host_environment()
+
 
 def pytest_configure(config):
     config.addinivalue_line(

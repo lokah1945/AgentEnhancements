@@ -364,7 +364,16 @@ def main() -> int:
     index_entries = []
     for slug, name, keywords, best_for in packs:
         m = manifest_for(slug, name, keywords, best_for)
-        (CATALOG_DIR / f"{slug}.json").write_text(
+        manifest_path = CATALOG_DIR / f"{slug}.json"
+        # Keep the MCP suggestions already curated in the committed manifest
+        # (update_mcp_servers.py owns them); only seed [] for a new pack.
+        try:
+            previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(previous.get("mcp_servers_suggested"), list):
+                m["mcp_servers_suggested"] = previous["mcp_servers_suggested"]
+        except (OSError, ValueError, AttributeError):
+            pass
+        manifest_path.write_text(
             json.dumps(m, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         guide_dir = CATALOG_DIR / slug
         guide_dir.mkdir(parents=True, exist_ok=True)
@@ -379,7 +388,7 @@ def main() -> int:
             "manifest_path": f"plugin-catalog/agency/{slug}.json",
             "guide_path": f"plugin-catalog/agency/{slug}/SKILL.md",
             "trigger_keywords": keywords,
-            "mcp_servers": [],
+            "mcp_servers": list(m["mcp_servers_suggested"]),
             "source_url": "https://github.com/msitarzewski/agency-agents",
             "source_license": "MIT",
             "vendored": True,

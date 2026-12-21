@@ -101,7 +101,7 @@ def inventory(root: Path) -> dict[str, Any]:
         raise ValueError("native default sources disagree between registry.py and link-skills.sh")
     if not bundled <= set(server_ids) or not disabled <= bundled:
         raise ValueError("bundled backend/default-disabled IDs disagree with MCP catalog")
-    vendor_directories = re.findall(r"^\| ([\w.-]+)/ \|", (root / "LICENSE").read_text(), re.M)
+    vendor_directories = re.findall(r"^\| ([\w.-]+)/ \|", (root / "LICENSE").read_text(encoding="utf-8"), re.M)
     by_status = Counter(server["status"] for server in servers)
     return {
         "skills": {"total": len(skills), "sources": len(by_source),
@@ -213,7 +213,7 @@ def current_claim_errors(root: Path, data: dict[str, Any]) -> list[str]:
     for path in paths:
         if path.name in ("CHANGELOG.md", "ADR.md") or path.as_posix().endswith(INVENTORY_PATH):
             continue
-        text = re.sub(r"<!-- ae:counts:\w+:begin -->.*?<!-- ae:counts:\w+:end -->", "", path.read_text(), flags=re.S)
+        text = re.sub(r"<!-- ae:counts:\w+:begin -->.*?<!-- ae:counts:\w+:end -->", "", path.read_text(encoding="utf-8"), flags=re.S)
         for number, line in enumerate(text.splitlines(), 1):
             plain = re.sub(r"[*`]", "", line)
             for pattern, expected in patterns:
@@ -250,12 +250,12 @@ def main() -> int:
         for name in SUMMARY_PATHS + (INVENTORY_PATH,):
             path = root / name
             kind = "inventory" if name == INVENTORY_PATH else "summary"
-            expected[name] = replace_block(path.read_text(), kind,
+            expected[name] = replace_block(path.read_text(encoding="utf-8"), kind,
                                            full_inventory(data) if kind == "inventory" else summary(data))
         errors = []
         for name, content in expected.items():
             path = root / name
-            if path.exists() and path.read_text() == content:
+            if path.exists() and path.read_text(encoding="utf-8") == content:
                 continue
             if args.write:
                 path.write_text(content, encoding="utf-8")

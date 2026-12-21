@@ -13,7 +13,7 @@ CATALOG_PATH = ROOT / 'plugin-catalog/catalog.json'
 # Plugin ID to MCP servers mapping (same as before)
 plugin_mcp_mapping = {
     'research-rea': ['tavily-mcp', 'memory-mcp', 'task-router-mcp'],
-    'tokens-caveman': ['filesystem-mcp', 'style-mcp'],
+    'tokens-caveman': [],
     'tokens-gstack': ['filesystem-mcp'],
     'agency-academic': ['filesystem-mcp', 'memory-mcp', 'task-router-mcp'],
     'agency-design': ['filesystem-mcp', 'memory-mcp', 'task-router-mcp'],
@@ -52,5 +52,6 @@ for skill in catalog['skills']:
 # Save catalog
 with open(CATALOG_PATH, 'w', encoding='utf-8') as f:
     json.dump(catalog, f, indent=2, ensure_ascii=False)
+    f.write('\n')
 
 print(f"\nTotal catalog entries updated: {updated}")

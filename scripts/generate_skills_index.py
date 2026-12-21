@@ -100,7 +100,7 @@ def _format_readme(lines: list[str]) -> str:
 
 
 def main() -> None:
-    catalog = json.loads(CATALOG.read_text())
+    catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
     by_cat: dict[str, list[dict]] = defaultdict(list)
     for entry in catalog["skills"]:
         by_cat[entry["category"]].append(entry)
@@ -135,7 +135,7 @@ def main() -> None:
             for e in catalog["skills"]
         ],
     }
-    (SKILLS / "manifest.json").write_text(json.dumps(agg, indent=2, ensure_ascii=False) + "\n")
+    (SKILLS / "manifest.json").write_text(json.dumps(agg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     # --- skills/README.md (top-level architecture index) ---
     lines = [
@@ -217,7 +217,7 @@ def main() -> None:
         "- `README_INTEGRATION.md` — full architecture + merger narrative",
         "",
     ]
-    (SKILLS / "README.md").write_text(_format_readme(lines))
+    (SKILLS / "README.md").write_text(_format_readme(lines), encoding="utf-8")
 
     # --- skills/<cat>/README.md ---
     for cat, label in CAT_LABELS.items():
@@ -247,7 +247,7 @@ def main() -> None:
             "- `manifest.json` — machine-readable manifest",
             "",
         ]
-        (SKILLS / cat / "README.md").write_text(_format_readme(cat_lines))
+        (SKILLS / cat / "README.md").write_text(_format_readme(cat_lines), encoding="utf-8")
 
     print(
         f"Wrote {SKILLS / 'manifest.json'} ({agg['total_plugins']} plugins), "

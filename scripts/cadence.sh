@@ -91,7 +91,14 @@ audit_registry() {
 }
 
 # Main
-case "${1:-help}" in
+usage() {
+    echo "Usage: $0 {weekly|monthly|all}"
+    echo "  weekly   - Run task observer review (weekly cadence)"
+    echo "  monthly  - Run registry audit (monthly cadence)"
+    echo "  all      - Run both"
+}
+
+case "${1:-}" in
     weekly|observer)
         review_observer
         ;;
@@ -99,15 +106,22 @@ case "${1:-help}" in
         audit_registry
         ;;
     all)
-        review_observer
+        # Run every stage even when an earlier one fails (a fresh install has
+        # no observer workspace yet; that must not skip the registry audit),
+        # then report the aggregate status. Each stage runs in its own bash so
+        # `set -e` still applies inside it (it is ignored in a `||` context).
+        all_rc=0
+        bash "${BASH_SOURCE[0]}" weekly || all_rc=1
         echo "---"
-        audit_registry
+        bash "${BASH_SOURCE[0]}" monthly || all_rc=1
+        exit "$all_rc"
         ;;
-    help|*)
-        echo "Usage: $0 {weekly|monthly|all}"
-        echo "  weekly   - Run task observer review (weekly cadence)"
-        echo "  monthly  - Run registry audit (monthly cadence)"
-        echo "  all      - Run both"
+    help|-h|--help)
+        usage
+        exit 0
+        ;;
+    *)
+        usage
         exit 1
         ;;
 esac

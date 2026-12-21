@@ -15,6 +15,14 @@ from pathlib import Path
 TESTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS_DIR))
 
+# Hermetic by construction: never inherit the host agent's real config/memory
+# locations (CODEX_HOME, CLAUDE_CONFIG_DIR, HERMES_HOME, TASK_OBSERVER_WORKSPACE,
+# AGENT_MEMORY_ROOT, XDG_*, ...). Fixtures create their own HOME; the pytest
+# subprocess below inherits this scrubbed environment.
+from helpers import isolate_host_environment  # noqa: E402
+
+isolate_host_environment()
+
 # Hermetic default: the suite must never read the developer's private
 # checkout ui.api.json (keys, live preflight mode). Tests that need a
 # configuration write their own file and override this variable.
@@ -78,6 +86,16 @@ for mod in [
     "test_ops_scripts_regressions",
     "test_ae_regressions",
     "test_preflight_config_hardening",
+    "test_audit_tooling",
+    "test_audit_setup",
+    "test_audit_preflight",
+    "test_audit_mode3",
+    "test_audit_registry",
+    "test_audit_ops",
+    "test_audit_native",
+    "test_audit_observer",
+    "test_audit_gateway",
+    "test_audit_media",
 ]:
     suite.addTests(loader.loadTestsFromName(mod))
 

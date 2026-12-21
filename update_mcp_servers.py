@@ -35,8 +35,8 @@ for skill in catalog['skills']:
 
 # Plugin-specific overrides based on analysis
 plugin_mcp_mapping = {
-    'research-rea': ['brave-search-mcp', 'tavily-mcp', 'memory-mcp', 'task-router-mcp'],
-    'tokens-caveman': ['filesystem-mcp', 'style-mcp'],
+    'research-rea': ['tavily-mcp', 'memory-mcp', 'task-router-mcp'],
+    'tokens-caveman': [],
     'tokens-gstack': ['filesystem-mcp'],
     # Agency plugins - add generic useful MCPs
     'agency-academic': ['filesystem-mcp', 'memory-mcp', 'task-router-mcp'],
@@ -81,6 +81,7 @@ for plugin_id, mcp_servers in plugin_mcp_mapping.items():
     
     with open(full_path, 'w', encoding='utf-8') as f:
         json.dump(manifest, f, indent=2, ensure_ascii=False)
+        f.write('\n')
     
     print(f"Updated: {plugin_id} -> {mcp_servers}")
     updated += 1

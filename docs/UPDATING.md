@@ -148,8 +148,10 @@ uv pip compile --universal --python-version 3.11 --generate-hashes \
 
 Test-only dependencies (pytest for the Mode 3 suites) live in
 `requirements-dev.in` and the hash-locked `requirements-dev.txt`, which
-setup never installs. Regenerate it after the runtime lock, constrained by
-it, and install it into the runtime with `--require-hashes`:
+setup never installs. `setup-mcp.sh --prepare` treats extra packages in the
+runtime as drift and rebuilds it, so install the test lock (with
+`--require-hashes`) after the last prepare, as CI does, or into a separate
+test interpreter. Regenerate it after the runtime lock, constrained by it:
 
 ```bash
 uv pip compile --universal --python-version 3.11 --generate-hashes \

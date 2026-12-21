@@ -140,17 +140,16 @@ jobs:
             exit 1; }
       - name: Build skill registry (also unskips the link-skills tests)
         run: bash unified-integration/setup.sh >/dev/null
-      - name: Install hash-locked test dependencies
-        run: |
-          runtime_python="$(bash unified-integration/scripts/setup-mcp.sh --prepare)"
-          "$runtime_python" -m pip install --disable-pip-version-check \
-            --require-hashes --only-binary :all: \
-            -r unified-integration/requirements-dev.txt
       - name: Run regression suite
         env:
           AE_REQUIRE_PYTEST: "1"
         run: |
           runtime_python="$(bash unified-integration/scripts/setup-mcp.sh --prepare)"
+          # Install test-only pins after the last --prepare: a later prepare
+          # treats extra packages as drift and rebuilds the runtime.
+          "$runtime_python" -m pip install --disable-pip-version-check \
+            --require-hashes --only-binary :all: \
+            -r unified-integration/requirements-dev.txt
           # Fixtures create their own HOME; inherited host aliases would send
           # writes into the job's shared config directories instead.
           env -u CODEX_HOME -u CLAUDE_CONFIG_DIR -u HERMES_HOME \

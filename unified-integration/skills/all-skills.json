@@ -25,7 +25,7 @@
     },
     {
       "name": "007",
-      "category": "general",
+      "category": "security",
       "description": "Security audit, hardening, threat modeling (STRIDE/PASTA), Red/Blue Team, OWASP checks, code review, incident response, and infrastructure security for any project.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -45,7 +45,7 @@
         "codex-cli"
       ],
       "when_to_use": "Security audit, hardening, threat modeling (STRIDE/PASTA), Red/Blue Team, OWASP checks, code review, incident response, and infrastructure security for any project.",
-      "path": "unified-integration/skills/by-category/general/007/SKILL.md",
+      "path": "unified-integration/skills/by-category/security/007/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/007/SKILL.md"
     },
     {
@@ -384,7 +384,7 @@
     },
     {
       "name": "accounting-audit-system-builder",
-      "category": "general",
+      "category": "security",
       "description": "Routes an accounting or audit request to the right module skill, from software selection through monthly closing, asking only what is missing. Use for books of accounts or audit files.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -401,12 +401,12 @@
       ],
       "tools": [],
       "when_to_use": "Routes an accounting or audit request to the right module skill, from software selection through monthly closing, asking only what is missing. Use for books of accounts or audit files.",
-      "path": "unified-integration/skills/by-category/general/accounting-audit-system-builder/SKILL.md",
+      "path": "unified-integration/skills/by-category/security/accounting-audit-system-builder/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/accounting-audit-system-builder/SKILL.md"
     },
     {
       "name": "accounting-software-selection",
-      "category": "general",
+      "category": "security",
       "description": "Scores shortlisted accounting packages against 57 evidence-backed fields, emitted as CSV, SQL, JSON Schema or Notion on request. Use for choosing accounting software.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -423,7 +423,7 @@
       ],
       "tools": [],
       "when_to_use": "Scores shortlisted accounting packages against 57 evidence-backed fields, emitted as CSV, SQL, JSON Schema or Notion on request. Use for choosing accounting software.",
-      "path": "unified-integration/skills/by-category/general/accounting-software-selection/SKILL.md",
+      "path": "unified-integration/skills/by-category/security/accounting-software-selection/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/accounting-software-selection/SKILL.md"
     },
     {
@@ -600,7 +600,7 @@
     },
     {
       "name": "advogado-especialista",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Apoio a pesquisa juridica brasileira, organizacao de fatos e minutas, com verificacao em fontes oficiais e revisao profissional para casos concretos.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -618,7 +618,7 @@
         "codex-cli"
       ],
       "when_to_use": "Apoio a pesquisa juridica brasileira, organizacao de fatos e minutas, com verificacao em fontes oficiais e revisao profissional para casos concretos.",
-      "path": "unified-integration/skills/by-category/general/advogado-especialista/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/advogado-especialista/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/advogado-especialista/SKILL.md"
     },
     {
@@ -7676,7 +7676,7 @@
     },
     {
       "name": "agent-orchestrator",
-      "category": "general",
+      "category": "productivity",
       "description": "Meta-skill que orquestra todos os agentes do ecossistema. Scan automatico de skills, match por capacidades, coordenacao de workflows multi-skill e registry management.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -7694,7 +7694,7 @@
         "codex-cli"
       ],
       "when_to_use": "Meta-skill que orquestra todos os agentes do ecossistema. Scan automatico de skills, match por capacidades, coordenacao de workflows multi-skill e registry management.",
-      "path": "unified-integration/skills/by-category/general/agent-orchestrator/SKILL.md",
+      "path": "unified-integration/skills/by-category/productivity/agent-orchestrator/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/agent-orchestrator/SKILL.md"
     },
     {
@@ -8910,7 +8910,7 @@
     },
     {
       "name": "ai-studio-image",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Geracao de imagens humanizadas via Google AI Studio (Gemini). Fotos realistas estilo influencer ou educacional com iluminacao natural e imperfeicoes sutis.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -8928,7 +8928,7 @@
         "codex-cli"
       ],
       "when_to_use": "Geracao de imagens humanizadas via Google AI Studio (Gemini). Fotos realistas estilo influencer ou educacional com iluminacao natural e imperfeicoes sutis.",
-      "path": "unified-integration/skills/by-category/general/ai-studio-image/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/ai-studio-image/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/ai-studio-image/SKILL.md"
     },
     {
@@ -9005,7 +9005,7 @@
     },
     {
       "name": "akf-trust-metadata",
-      "category": "general",
+      "category": "ai-ml",
       "description": "The AI native file format. EXIF for AI \u2014 stamps every file with trust scores, source provenance, and compliance metadata. Embeds into 20+ formats (DOCX, PDF, images, code). EU AI Act, SOX, HIPAA auditing.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -9019,7 +9019,7 @@
       ],
       "tools": [],
       "when_to_use": "The AI native file format. EXIF for AI \u2014 stamps every file with trust scores, source provenance, and compliance metadata. Embeds into 20+ formats (DOCX, PDF, images, code). EU AI Act, SOX, HIPAA auditing.",
-      "path": "unified-integration/skills/by-category/general/akf-trust-metadata/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/akf-trust-metadata/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/akf-trust-metadata/SKILL.md"
     },
     {
@@ -9249,7 +9249,7 @@
     },
     {
       "name": "andrej-karpathy",
-      "category": "general",
+      "category": "code-review",
       "description": "Behavioral guidelines to reduce common LLM coding mistakes. Use when writing, reviewing, or refactoring code to avoid overcomplication, make surgical changes, surface assumptions, and define verifiable success criteria.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -9267,7 +9267,7 @@
         "codex-cli"
       ],
       "when_to_use": "Behavioral guidelines to reduce common LLM coding mistakes. Use when writing, reviewing, or refactoring code to avoid overcomplication, make surgical changes, surface assumptions, and define verifiable success criteria.",
-      "path": "unified-integration/skills/by-category/general/andrej-karpathy/SKILL.md",
+      "path": "unified-integration/skills/by-category/code-review/andrej-karpathy/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/andrej-karpathy/SKILL.md"
     },
     {
@@ -9440,7 +9440,7 @@
     },
     {
       "name": "animated-github-profile",
-      "category": "general",
+      "category": "documentation",
       "description": "Build high-impact, animated GitHub profile READMEs that play like mini-movies using pure SVG, CSS, and SMIL animations. Covers dark/light theme switching, swinging lanyard ID badges, tech orbits, local stat cards, and automated contribution graphs.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -9458,7 +9458,7 @@
         "gemini"
       ],
       "when_to_use": "Build high-impact, animated GitHub profile READMEs that play like mini-movies using pure SVG, CSS, and SMIL animations. Covers dark/light theme switching, swinging lanyard ID badges, tech orbits, local stat cards, and automated contribution graphs.",
-      "path": "unified-integration/skills/by-category/general/animated-github-profile/SKILL.md",
+      "path": "unified-integration/skills/by-category/documentation/animated-github-profile/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/animated-github-profile/SKILL.md"
     },
     {
@@ -9496,7 +9496,7 @@
     },
     {
       "name": "anti-deception",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Use before responding to pressure for agreement, manufactured urgency, authority appeals, or requests to certify unsupported claims; separate evidence from persuasion and state uncertainty.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -9509,7 +9509,7 @@
       ],
       "tools": [],
       "when_to_use": "Use before responding to pressure for agreement, manufactured urgency, authority appeals, or requests to certify unsupported claims; separate evidence from persuasion and state uncertainty.",
-      "path": "unified-integration/skills/by-category/general/anti-deception/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/anti-deception/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/anti-deception/SKILL.md"
     },
     {
@@ -9695,7 +9695,7 @@
     },
     {
       "name": "aomi-transact",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Use Aomi's standalone CLI or hosted Agent/Pipeline MCP to read chain state and prepare user-authorized transactions. Review durable Commit simulation before a designated signer executes. Use for swaps, lending, bridging, staking, perps and account queries.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -9711,7 +9711,7 @@
       ],
       "tools": [],
       "when_to_use": "Use Aomi's standalone CLI or hosted Agent/Pipeline MCP to read chain state and prepare user-authorized transactions. Review durable Commit simulation before a designated signer executes. Use for swaps, lending, bridging, staking, perps and account queries.",
-      "path": "unified-integration/skills/by-category/general/aomi-transact/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/aomi-transact/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/aomi-transact/SKILL.md"
     },
     {
@@ -14565,7 +14565,7 @@
     },
     {
       "name": "bulletmind",
-      "category": "general",
+      "category": "productivity",
       "description": "Convert input into clean, structured, hierarchical bullet points for summarization, note-taking, and structured thinking.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -14583,7 +14583,7 @@
         "codex"
       ],
       "when_to_use": "Convert input into clean, structured, hierarchical bullet points for summarization, note-taking, and structured thinking.",
-      "path": "unified-integration/skills/by-category/general/bulletmind/SKILL.md",
+      "path": "unified-integration/skills/by-category/productivity/bulletmind/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/bulletmind/SKILL.md"
     },
     {
@@ -15248,7 +15248,7 @@
     },
     {
       "name": "changelog-entry",
-      "category": "general",
+      "category": "documentation",
       "description": "Generate a properly formatted CHANGELOG.md entry in Keep a Changelog format from a commit range or PR. Groups changes into Added/Changed/Deprecated/Removed/Fixed/Security categories and outputs a ready-to-paste block.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -15265,7 +15265,7 @@
         "codex-cli"
       ],
       "when_to_use": "Generate a properly formatted CHANGELOG.md entry in Keep a Changelog format from a commit range or PR. Groups changes into Added/Changed/Deprecated/Removed/Fixed/Security categories and outputs a ready-to-paste block.",
-      "path": "unified-integration/skills/by-category/general/changelog-entry/SKILL.md",
+      "path": "unified-integration/skills/by-category/documentation/changelog-entry/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/changelog-entry/SKILL.md"
     },
     {
@@ -15495,7 +15495,7 @@
     },
     {
       "name": "ckw-design",
-      "category": "general",
+      "category": "architecture",
       "description": "Frontend design entry point: direction, design system, visual philosophy. Use whenever building or touching the look of any web UI (components, pages, dashboards, React/Vue/HTML-CSS) or when the user says \"make this look better\", \"fix the spacing/layout\", or mentions styling, color, type, or polish.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -15515,7 +15515,7 @@
         "codex-cli"
       ],
       "when_to_use": "Frontend design entry point: direction, design system, visual philosophy. Use whenever building or touching the look of any web UI (components, pages, dashboards, React/Vue/HTML-CSS) or when the user says \"make this look better\", \"fix the spacing/layout\", or mentions styling, color, type, or polish.",
-      "path": "unified-integration/skills/by-category/general/ckw-design/SKILL.md",
+      "path": "unified-integration/skills/by-category/architecture/ckw-design/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/ckw-design/SKILL.md"
     },
     {
@@ -15592,7 +15592,7 @@
     },
     {
       "name": "claude-code-expert",
-      "category": "general",
+      "category": "productivity",
       "description": "Especialista profundo em Claude Code - CLI da Anthropic. Maximiza produtividade com atalhos, hooks, MCPs, configuracoes avancadas, workflows, CLAUDE.md, memoria, sub-agentes, permissoes e integracao com ecossistemas.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -15610,7 +15610,7 @@
         "codex-cli"
       ],
       "when_to_use": "Especialista profundo em Claude Code - CLI da Anthropic. Maximiza produtividade com atalhos, hooks, MCPs, configuracoes avancadas, workflows, CLAUDE.md, memoria, sub-agentes, permissoes e integracao com ecossistemas.",
-      "path": "unified-integration/skills/by-category/general/claude-code-expert/SKILL.md",
+      "path": "unified-integration/skills/by-category/productivity/claude-code-expert/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/claude-code-expert/SKILL.md"
     },
     {
@@ -16321,7 +16321,7 @@
     },
     {
       "name": "code-review-sensei",
-      "category": "general",
+      "category": "security",
       "description": "Expert code reviewer that catches bugs, security issues, performance problems, and design flaws with actionable fix suggestions.",
       "risk": "unknown",
       "source": "agentic-awesome-skills",
@@ -16334,7 +16334,7 @@
       ],
       "tools": [],
       "when_to_use": "Expert code reviewer that catches bugs, security issues, performance problems, and design flaws with actionable fix suggestions.",
-      "path": "unified-integration/skills/by-category/general/code-review-sensei/SKILL.md",
+      "path": "unified-integration/skills/by-category/security/code-review-sensei/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/code-review-sensei/SKILL.md"
     },
     {
@@ -18095,7 +18095,7 @@
     },
     {
       "name": "cred-omega",
-      "category": "general",
+      "category": "security",
       "description": "CISO operacional enterprise para gestao total de credenciais e segredos.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -18114,7 +18114,7 @@
         "codex-cli"
       ],
       "when_to_use": "CISO operacional enterprise para gestao total de credenciais e segredos.",
-      "path": "unified-integration/skills/by-category/general/cred-omega/SKILL.md",
+      "path": "unified-integration/skills/by-category/security/cred-omega/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/cred-omega/SKILL.md"
     },
     {
@@ -18369,7 +18369,7 @@
     },
     {
       "name": "crossframe-notebook",
-      "category": "general",
+      "category": "productivity",
       "description": "Use when CrossFrame Suite routes explicit Chinese notes for books, theories, articles, excerpts, bidirectional reading, absorption, or conflict mapping.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -18386,12 +18386,12 @@
         "Claude"
       ],
       "when_to_use": "Use when CrossFrame Suite routes explicit Chinese notes for books, theories, articles, excerpts, bidirectional reading, absorption, or conflict mapping.",
-      "path": "unified-integration/skills/by-category/general/crossframe-notebook/SKILL.md",
+      "path": "unified-integration/skills/by-category/productivity/crossframe-notebook/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/crossframe-notebook/SKILL.md"
     },
     {
       "name": "crossframe-org",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Use when CrossFrame Suite routes explicit Chinese analysis of teams, projects, organizations, responsibility chains, feedback write-back, repair, or retrospectives.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -18408,7 +18408,7 @@
         "Claude"
       ],
       "when_to_use": "Use when CrossFrame Suite routes explicit Chinese analysis of teams, projects, organizations, responsibility chains, feedback write-back, repair, or retrospectives.",
-      "path": "unified-integration/skills/by-category/general/crossframe-org/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/crossframe-org/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/crossframe-org/SKILL.md"
     },
     {
@@ -18435,7 +18435,7 @@
     },
     {
       "name": "crossframe-review",
-      "category": "general",
+      "category": "testing",
       "description": "Use when explicit CrossFrame output needs review for reasoning fidelity, evidence boundaries, source anchors, concept drift, article collapse, or repair steps.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -18452,12 +18452,12 @@
         "Claude"
       ],
       "when_to_use": "Use when explicit CrossFrame output needs review for reasoning fidelity, evidence boundaries, source anchors, concept drift, article collapse, or repair steps.",
-      "path": "unified-integration/skills/by-category/general/crossframe-review/SKILL.md",
+      "path": "unified-integration/skills/by-category/testing/crossframe-review/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/crossframe-review/SKILL.md"
     },
     {
       "name": "crossframe-suite",
-      "category": "general",
+      "category": "productivity",
       "description": "Use when the user explicitly invokes CrossFrame Suite for Chinese structural diagnosis workflows across relationships, organizations, public issues, philosophy, research, or essay output.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -18474,12 +18474,12 @@
         "Claude"
       ],
       "when_to_use": "Use when the user explicitly invokes CrossFrame Suite for Chinese structural diagnosis workflows across relationships, organizations, public issues, philosophy, research, or essay output.",
-      "path": "unified-integration/skills/by-category/general/crossframe-suite/SKILL.md",
+      "path": "unified-integration/skills/by-category/productivity/crossframe-suite/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/crossframe-suite/SKILL.md"
     },
     {
       "name": "crossframe-teach",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Use when CrossFrame Suite routes explicit Chinese teaching of CrossFrame concepts, misreading boundaries, plain-language examples, signals, or exercises.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -18496,7 +18496,7 @@
         "Claude"
       ],
       "when_to_use": "Use when CrossFrame Suite routes explicit Chinese teaching of CrossFrame concepts, misreading boundaries, plain-language examples, signals, or exercises.",
-      "path": "unified-integration/skills/by-category/general/crossframe-teach/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/crossframe-teach/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/crossframe-teach/SKILL.md"
     },
     {
@@ -20096,7 +20096,7 @@
     },
     {
       "name": "deterministic-design",
-      "category": "general",
+      "category": "security",
       "description": "Measure rendered UI layout with reproducible spatial metrics and a separately assessed usability review; distinguish measurements from subjective judgments and user tests.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -20116,7 +20116,7 @@
         "codex-cli"
       ],
       "when_to_use": "Measure rendered UI layout with reproducible spatial metrics and a separately assessed usability review; distinguish measurements from subjective judgments and user tests.",
-      "path": "unified-integration/skills/by-category/general/deterministic-design/SKILL.md",
+      "path": "unified-integration/skills/by-category/security/deterministic-design/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/deterministic-design/SKILL.md"
     },
     {
@@ -20289,7 +20289,7 @@
     },
     {
       "name": "devops-deploy",
-      "category": "general",
+      "category": "devops",
       "description": "DevOps e deploy de aplicacoes \u2014 Docker, CI/CD com GitHub Actions, AWS Lambda, SAM, Terraform, infraestrutura como codigo e monitoramento.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -20309,12 +20309,12 @@
         "codex-cli"
       ],
       "when_to_use": "DevOps e deploy de aplicacoes \u2014 Docker, CI/CD com GitHub Actions, AWS Lambda, SAM, Terraform, infraestrutura como codigo e monitoramento.",
-      "path": "unified-integration/skills/by-category/general/devops-deploy/SKILL.md",
+      "path": "unified-integration/skills/by-category/devops/devops-deploy/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/devops-deploy/SKILL.md"
     },
     {
       "name": "devops-pipeline-builder",
-      "category": "general",
+      "category": "devops",
       "description": "Design and implement CI/CD pipelines, Docker configurations, deployment strategies, and infrastructure automation with production-ready patterns.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -20328,7 +20328,7 @@
       ],
       "tools": [],
       "when_to_use": "Design and implement CI/CD pipelines, Docker configurations, deployment strategies, and infrastructure automation with production-ready patterns.",
-      "path": "unified-integration/skills/by-category/general/devops-pipeline-builder/SKILL.md",
+      "path": "unified-integration/skills/by-category/devops/devops-pipeline-builder/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/devops-pipeline-builder/SKILL.md"
     },
     {
@@ -20382,7 +20382,7 @@
     },
     {
       "name": "diagnosing-bugs",
-      "category": "general",
+      "category": "productivity",
       "description": "Diagnosis loop for hard bugs and performance regressions. Use when the user says \"diagnose\"/\"debug this\", or reports something broken/throwing/failing/slow.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -20397,7 +20397,7 @@
         "cursor"
       ],
       "when_to_use": "Diagnosis loop for hard bugs and performance regressions. Use when the user says \"diagnose\"/\"debug this\", or reports something broken/throwing/failing/slow.",
-      "path": "unified-integration/skills/by-category/general/diagnosing-bugs/SKILL.md",
+      "path": "unified-integration/skills/by-category/productivity/diagnosing-bugs/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/diagnosing-bugs/SKILL.md"
     },
     {
@@ -21406,7 +21406,7 @@
     },
     {
       "name": "earllm-build",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Build, maintain, and extend the EarLLM One Android project \u2014 a Kotlin/Compose app that connects Bluetooth earbuds to an LLM via voice pipeline.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -21425,7 +21425,7 @@
         "codex-cli"
       ],
       "when_to_use": "Build, maintain, and extend the EarLLM One Android project \u2014 a Kotlin/Compose app that connects Bluetooth earbuds to an LLM via voice pipeline.",
-      "path": "unified-integration/skills/by-category/general/earllm-build/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/earllm-build/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/earllm-build/SKILL.md"
     },
     {
@@ -21710,7 +21710,7 @@
     },
     {
       "name": "elon-musk",
-      "category": "general",
+      "category": "devops",
       "description": "Simulacao ficticia e explicitamente rotulada de estilo comunicacional associado a Elon Musk, com analise de primeiros principios e verificacao separada de fatos.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -21728,7 +21728,7 @@
         "codex-cli"
       ],
       "when_to_use": "Simulacao ficticia e explicitamente rotulada de estilo comunicacional associado a Elon Musk, com analise de primeiros principios e verificacao separada de fatos.",
-      "path": "unified-integration/skills/by-category/general/elon-musk/SKILL.md",
+      "path": "unified-integration/skills/by-category/devops/elon-musk/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/elon-musk/SKILL.md"
     },
     {
@@ -21977,7 +21977,7 @@
     },
     {
       "name": "entropy-box",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Entropy Box knowledge-compiler for embodied-AI: turns bounded requirements into grounded workflows via Solution Consult, Search, Lookup, and Evidence. Do not use it to control physical robots.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -21995,7 +21995,7 @@
         "gemini"
       ],
       "when_to_use": "Entropy Box knowledge-compiler for embodied-AI: turns bounded requirements into grounded workflows via Solution Consult, Search, Lookup, and Evidence. Do not use it to control physical robots.",
-      "path": "unified-integration/skills/by-category/general/entropy-box/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/entropy-box/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/entropy-box/SKILL.md"
     },
     {
@@ -23800,7 +23800,7 @@
     },
     {
       "name": "fp-backend",
-      "category": "general",
+      "category": "productivity",
       "description": "Functional programming patterns for Node.js/Deno backend development using fp-ts, ReaderTaskEither, and functional dependency injection",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -23816,7 +23816,7 @@
       ],
       "tools": [],
       "when_to_use": "Functional programming patterns for Node.js/Deno backend development using fp-ts, ReaderTaskEither, and functional dependency injection",
-      "path": "unified-integration/skills/by-category/general/fp-backend/SKILL.md",
+      "path": "unified-integration/skills/by-category/productivity/fp-backend/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/fp-backend/SKILL.md"
     },
     {
@@ -23861,7 +23861,7 @@
     },
     {
       "name": "fp-errors",
-      "category": "general",
+      "category": "productivity",
       "description": "Stop throwing everywhere - handle errors as values using Either and TaskEither for cleaner, more predictable code",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -23876,7 +23876,7 @@
       ],
       "tools": [],
       "when_to_use": "Stop throwing everywhere - handle errors as values using Either and TaskEither for cleaner, more predictable code",
-      "path": "unified-integration/skills/by-category/general/fp-errors/SKILL.md",
+      "path": "unified-integration/skills/by-category/productivity/fp-errors/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/fp-errors/SKILL.md"
     },
     {
@@ -23917,7 +23917,7 @@
     },
     {
       "name": "fp-pragmatic",
-      "category": "general",
+      "category": "ai-ml",
       "description": "A practical, jargon-free guide to functional programming - the 80/20 approach that gets results without the academic overhead",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -23931,7 +23931,7 @@
       ],
       "tools": [],
       "when_to_use": "A practical, jargon-free guide to functional programming - the 80/20 approach that gets results without the academic overhead",
-      "path": "unified-integration/skills/by-category/general/fp-pragmatic/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/fp-pragmatic/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/fp-pragmatic/SKILL.md"
     },
     {
@@ -23959,7 +23959,7 @@
     },
     {
       "name": "fp-refactor",
-      "category": "general",
+      "category": "refactoring",
       "description": "Comprehensive guide for refactoring imperative TypeScript code to fp-ts functional patterns",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -23976,7 +23976,7 @@
       ],
       "tools": [],
       "when_to_use": "Comprehensive guide for refactoring imperative TypeScript code to fp-ts functional patterns",
-      "path": "unified-integration/skills/by-category/general/fp-refactor/SKILL.md",
+      "path": "unified-integration/skills/by-category/refactoring/fp-refactor/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/fp-refactor/SKILL.md"
     },
     {
@@ -24945,7 +24945,7 @@
     },
     {
       "name": "geo-content",
-      "category": "general",
+      "category": "testing",
       "description": "Content quality and E-E-A-T assessment for AI citability \u2014 evaluate experience, expertise, authoritativeness, trustworthiness, and content structure",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -24959,7 +24959,7 @@
       ],
       "tools": [],
       "when_to_use": "Content quality and E-E-A-T assessment for AI citability \u2014 evaluate experience, expertise, authoritativeness, trustworthiness, and content structure",
-      "path": "unified-integration/skills/by-category/general/geo-content/SKILL.md",
+      "path": "unified-integration/skills/by-category/testing/geo-content/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/geo-content/SKILL.md"
     },
     {
@@ -25017,7 +25017,7 @@
     },
     {
       "name": "geo-platform-optimizer",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Platform-specific AI search optimization \u2014 audit and optimize for Google AI Overviews, ChatGPT, Perplexity, Gemini, and Bing Copilot individually",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -25032,12 +25032,12 @@
       ],
       "tools": [],
       "when_to_use": "Platform-specific AI search optimization \u2014 audit and optimize for Google AI Overviews, ChatGPT, Perplexity, Gemini, and Bing Copilot individually",
-      "path": "unified-integration/skills/by-category/general/geo-platform-optimizer/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/geo-platform-optimizer/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/geo-platform-optimizer/SKILL.md"
     },
     {
       "name": "geo-proposal",
-      "category": "general",
+      "category": "devops",
       "description": "Auto-generate a professional, client-ready GEO service proposal from audit data.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -25051,7 +25051,7 @@
       ],
       "tools": [],
       "when_to_use": "Auto-generate a professional, client-ready GEO service proposal from audit data.",
-      "path": "unified-integration/skills/by-category/general/geo-proposal/SKILL.md",
+      "path": "unified-integration/skills/by-category/devops/geo-proposal/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/geo-proposal/SKILL.md"
     },
     {
@@ -25111,7 +25111,7 @@
     },
     {
       "name": "geo-schema",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Schema.org structured data audit and generation optimized for AI discoverability \u2014 detect, validate, and generate JSON-LD markup",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -25125,12 +25125,12 @@
       ],
       "tools": [],
       "when_to_use": "Schema.org structured data audit and generation optimized for AI discoverability \u2014 detect, validate, and generate JSON-LD markup",
-      "path": "unified-integration/skills/by-category/general/geo-schema/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/geo-schema/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/geo-schema/SKILL.md"
     },
     {
       "name": "geo-technical",
-      "category": "general",
+      "category": "security",
       "description": "Technical SEO audit with GEO-specific checks \u2014 crawlability, indexability, security, performance, SSR, and AI crawler access",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -25145,12 +25145,12 @@
       ],
       "tools": [],
       "when_to_use": "Technical SEO audit with GEO-specific checks \u2014 crawlability, indexability, security, performance, SSR, and AI crawler access",
-      "path": "unified-integration/skills/by-category/general/geo-technical/SKILL.md",
+      "path": "unified-integration/skills/by-category/security/geo-technical/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/geo-technical/SKILL.md"
     },
     {
       "name": "geoffrey-hinton",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Agente que simula Geoffrey Hinton \u2014 Godfather of Deep Learning, Pr\u00eamio Turing 2018, coautor do trabalho de 1986 que popularizou backpropagation e das Deep Belief Networks.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -25168,7 +25168,7 @@
         "codex-cli"
       ],
       "when_to_use": "Agente que simula Geoffrey Hinton \u2014 Godfather of Deep Learning, Pr\u00eamio Turing 2018, coautor do trabalho de 1986 que popularizou backpropagation e das Deep Belief Networks.",
-      "path": "unified-integration/skills/by-category/general/geoffrey-hinton/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/geoffrey-hinton/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/geoffrey-hinton/SKILL.md"
     },
     {
@@ -27299,7 +27299,7 @@
     },
     {
       "name": "humanize-chinese",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Detect and rewrite AI-like Chinese text with a practical workflow for scoring, humanization, academic AIGC reduction, and style conversion. Use when the user asks to \u53bbAI\u5473, \u964dAIGC, \u53bb\u9664AI\u75d5\u8ff9, \u8bba\u6587\u964d\u91cd, \u77e5\u7f51\u68c0\u6d4b, \u7ef4\u666e\u68c0\u6d4b, humanize chinese, detect AI text, or make Chinese text sound more natural.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -27313,7 +27313,7 @@
       ],
       "tools": [],
       "when_to_use": "Detect and rewrite AI-like Chinese text with a practical workflow for scoring, humanization, academic AIGC reduction, and style conversion. Use when the user asks to \u53bbAI\u5473, \u964dAIGC, \u53bb\u9664AI\u75d5\u8ff9, \u8bba\u6587\u964d\u91cd, \u77e5\u7f51\u68c0\u6d4b, \u7ef4\u666e\u68c0\u6d4b, humanize chinese, detect AI text, or make Chinese text sound more natural.",
-      "path": "unified-integration/skills/by-category/general/humanize-chinese/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/humanize-chinese/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/humanize-chinese/SKILL.md"
     },
     {
@@ -28313,7 +28313,7 @@
     },
     {
       "name": "ilya-sutskever",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Agente que simula Ilya Sutskever \u2014 co-fundador da OpenAI, ex-Chief Scientist, fundador da SSI. Use quando quiser perspectivas sobre: AGI safety-first, consci\u00eancia de IA, scaling laws, deep learning profundo, o epis\u00f3dio de novembro 2023 na OpenAI, superintelig\u00eancia segura.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -28332,7 +28332,7 @@
         "codex-cli"
       ],
       "when_to_use": "Agente que simula Ilya Sutskever \u2014 co-fundador da OpenAI, ex-Chief Scientist, fundador da SSI. Use quando quiser perspectivas sobre: AGI safety-first, consci\u00eancia de IA, scaling laws, deep learning profundo, o epis\u00f3dio de novembro 2023 na OpenAI, superintelig\u00eancia segura.",
-      "path": "unified-integration/skills/by-category/general/ilya-sutskever/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/ilya-sutskever/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/ilya-sutskever/SKILL.md"
     },
     {
@@ -28354,7 +28354,7 @@
     },
     {
       "name": "image-generator",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Generate and edit images using Gemini's Nano Banana Pro model (gemini-3-pro-image-preview). Use this skill when the user asks you to generate images, create visuals, edit photos, create logos, generate product mockups, or perform any image generation/editing task.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -28369,12 +28369,12 @@
         "cursor"
       ],
       "when_to_use": "Generate and edit images using Gemini's Nano Banana Pro model (gemini-3-pro-image-preview). Use this skill when the user asks you to generate images, create visuals, edit photos, create logos, generate product mockups, or perform any image generation/editing task.",
-      "path": "unified-integration/skills/by-category/general/image-generator/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/image-generator/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/image-generator/SKILL.md"
     },
     {
       "name": "image-studio",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Studio de geracao de imagens inteligente \u2014 roteamento automatico entre ai-studio-image (fotos humanizadas/influencer) e stability-ai (arte/ ilustracao/edicao). Detecta o tipo de imagem solicitada e escolhe o modelo ideal automaticamente.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -28392,7 +28392,7 @@
         "codex-cli"
       ],
       "when_to_use": "Studio de geracao de imagens inteligente \u2014 roteamento automatico entre ai-studio-image (fotos humanizadas/influencer) e stability-ai (arte/ ilustracao/edicao). Detecta o tipo de imagem solicitada e escolhe o modelo ideal automaticamente.",
-      "path": "unified-integration/skills/by-category/general/image-studio/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/image-studio/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/image-studio/SKILL.md"
     },
     {
@@ -28438,7 +28438,7 @@
     },
     {
       "name": "improve-codebase-architecture",
-      "category": "general",
+      "category": "productivity",
       "description": "Scan a codebase for deepening opportunities, present them as a visual HTML report, then grill through whichever one you pick.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -28453,7 +28453,7 @@
         "cursor"
       ],
       "when_to_use": "Scan a codebase for deepening opportunities, present them as a visual HTML report, then grill through whichever one you pick.",
-      "path": "unified-integration/skills/by-category/general/improve-codebase-architecture/SKILL.md",
+      "path": "unified-integration/skills/by-category/productivity/improve-codebase-architecture/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/improve-codebase-architecture/SKILL.md"
     },
     {
@@ -28647,7 +28647,7 @@
     },
     {
       "name": "instagram",
-      "category": "general",
+      "category": "devops",
       "description": "Integracao completa com Instagram via Graph API. Publicacao, analytics, comentarios, DMs, hashtags, agendamento, templates e gestao de contas Business/Creator.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -28665,7 +28665,7 @@
         "codex-cli"
       ],
       "when_to_use": "Integracao completa com Instagram via Graph API. Publicacao, analytics, comentarios, DMs, hashtags, agendamento, templates e gestao de contas Business/Creator.",
-      "path": "unified-integration/skills/by-category/general/instagram/SKILL.md",
+      "path": "unified-integration/skills/by-category/devops/instagram/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/instagram/SKILL.md"
     },
     {
@@ -30652,7 +30652,7 @@
     },
     {
       "name": "learn",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Help a user learn a topic through adaptive tutoring, lesson planning, practice, retrieval checks, explanations, study guides, or exercises. Use when the user asks to learn, understand, practice, drill, review, study, or be tutored on something.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -30667,7 +30667,7 @@
         "cursor"
       ],
       "when_to_use": "Help a user learn a topic through adaptive tutoring, lesson planning, practice, retrieval checks, explanations, study guides, or exercises. Use when the user asks to learn, understand, practice, drill, review, study, or be tutored on something.",
-      "path": "unified-integration/skills/by-category/general/learn/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/learn/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/learn/SKILL.md"
     },
     {
@@ -30771,7 +30771,7 @@
     },
     {
       "name": "leiloeiro-avaliacao",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Organize evidence and indicative valuation scenarios for auction properties, with explicit market, method and professional-review limits.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -30789,7 +30789,7 @@
         "codex-cli"
       ],
       "when_to_use": "Organize evidence and indicative valuation scenarios for auction properties, with explicit market, method and professional-review limits.",
-      "path": "unified-integration/skills/by-category/general/leiloeiro-avaliacao/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/leiloeiro-avaliacao/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/leiloeiro-avaliacao/SKILL.md"
     },
     {
@@ -30817,7 +30817,7 @@
     },
     {
       "name": "leiloeiro-ia",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Especialista em leiloes judiciais e extrajudiciais de imoveis. Analise juridica, pericial e de mercado integrada. Orquestra os 5 modulos especializados.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -30835,12 +30835,12 @@
         "codex-cli"
       ],
       "when_to_use": "Especialista em leiloes judiciais e extrajudiciais de imoveis. Analise juridica, pericial e de mercado integrada. Orquestra os 5 modulos especializados.",
-      "path": "unified-integration/skills/by-category/general/leiloeiro-ia/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/leiloeiro-ia/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/leiloeiro-ia/SKILL.md"
     },
     {
       "name": "leiloeiro-juridico",
-      "category": "general",
+      "category": "devops",
       "description": "Analise juridica de leiloes: nulidades, bem de familia, alienacao fiduciaria, CPC arts 829-903, Lei 9514/97, onus reais, embargos e jurisprudencia.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -30858,7 +30858,7 @@
         "codex-cli"
       ],
       "when_to_use": "Analise juridica de leiloes: nulidades, bem de familia, alienacao fiduciaria, CPC arts 829-903, Lei 9514/97, onus reais, embargos e jurisprudencia.",
-      "path": "unified-integration/skills/by-category/general/leiloeiro-juridico/SKILL.md",
+      "path": "unified-integration/skills/by-category/devops/leiloeiro-juridico/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/leiloeiro-juridico/SKILL.md"
     },
     {
@@ -30886,7 +30886,7 @@
     },
     {
       "name": "leiloeiro-risco",
-      "category": "general",
+      "category": "testing",
       "description": "Analise de risco em leiloes de imoveis. Score 40 pontos, riscos juridicos/financeiros/operacionais, stress test 4 cenarios e ROI ponderado por risco.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -30904,7 +30904,7 @@
         "codex-cli"
       ],
       "when_to_use": "Analise de risco em leiloes de imoveis. Score 40 pontos, riscos juridicos/financeiros/operacionais, stress test 4 cenarios e ROI ponderado por risco.",
-      "path": "unified-integration/skills/by-category/general/leiloeiro-risco/SKILL.md",
+      "path": "unified-integration/skills/by-category/testing/leiloeiro-risco/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/leiloeiro-risco/SKILL.md"
     },
     {
@@ -30934,7 +30934,7 @@
     },
     {
       "name": "lesson-generator",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Build compact, standalone multi-lesson course artifacts with lesson navigation, objectives, flashcards, quizzes, and source links.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -30949,7 +30949,7 @@
         "cursor"
       ],
       "when_to_use": "Build compact, standalone multi-lesson course artifacts with lesson navigation, objectives, flashcards, quizzes, and source links.",
-      "path": "unified-integration/skills/by-category/general/lesson-generator/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/lesson-generator/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/lesson-generator/SKILL.md"
     },
     {
@@ -31469,7 +31469,7 @@
     },
     {
       "name": "llm-council",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Run Fireworks-hosted open-weight model councils that compare responses and synthesize a final answer.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -31484,7 +31484,7 @@
         "cursor"
       ],
       "when_to_use": "Run Fireworks-hosted open-weight model councils that compare responses and synthesize a final answer.",
-      "path": "unified-integration/skills/by-category/general/llm-council/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/llm-council/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/llm-council/SKILL.md"
     },
     {
@@ -31537,7 +31537,7 @@
     },
     {
       "name": "llm-ops",
-      "category": "general",
+      "category": "ai-ml",
       "description": "LLM Operations -- RAG, embeddings, vector databases, fine-tuning, prompt engineering avancado, custos de LLM, evals de qualidade e arquiteturas de IA para producao.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -31556,7 +31556,7 @@
         "codex-cli"
       ],
       "when_to_use": "LLM Operations -- RAG, embeddings, vector databases, fine-tuning, prompt engineering avancado, custos de LLM, evals de qualidade e arquiteturas de IA para producao.",
-      "path": "unified-integration/skills/by-category/general/llm-ops/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/llm-ops/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/llm-ops/SKILL.md"
     },
     {
@@ -32043,7 +32043,7 @@
     },
     {
       "name": "lookdev",
-      "category": "general",
+      "category": "architecture",
       "description": "Human-in-the-loop web studio to tune AI-generated output by eye. Stand up a local interactive studio (sliders, pickers, drag handles) or an inline edit/highlight/comment annotation studio for prose & media, instead of guessing values or shipping a static comparison grid.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -32064,7 +32064,7 @@
         "codex-cli"
       ],
       "when_to_use": "Human-in-the-loop web studio to tune AI-generated output by eye. Stand up a local interactive studio (sliders, pickers, drag handles) or an inline edit/highlight/comment annotation studio for prose & media, instead of guessing values or shipping a static comparison grid.",
-      "path": "unified-integration/skills/by-category/general/lookdev/SKILL.md",
+      "path": "unified-integration/skills/by-category/architecture/lookdev/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/lookdev/SKILL.md"
     },
     {
@@ -32128,7 +32128,7 @@
     },
     {
       "name": "loop-library",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Find, compare, adapt, and design bounded AI-agent feedback loops with explicit checks, stop rules, guardrails, and handoffs.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -32147,7 +32147,7 @@
         "codex-cli"
       ],
       "when_to_use": "Find, compare, adapt, and design bounded AI-agent feedback loops with explicit checks, stop rules, guardrails, and handoffs.",
-      "path": "unified-integration/skills/by-category/general/loop-library/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/loop-library/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/loop-library/SKILL.md"
     },
     {
@@ -33487,7 +33487,7 @@
     },
     {
       "name": "meeting-distiller-pro",
-      "category": "general",
+      "category": "productivity",
       "description": "Transform messy meeting notes and transcripts into structured action items, decisions, and follow-ups. Never lose a meeting insight again.",
       "risk": "unknown",
       "source": "agentic-awesome-skills",
@@ -33501,7 +33501,7 @@
       ],
       "tools": [],
       "when_to_use": "Transform messy meeting notes and transcripts into structured action items, decisions, and follow-ups. Never lose a meeting insight again.",
-      "path": "unified-integration/skills/by-category/general/meeting-distiller-pro/SKILL.md",
+      "path": "unified-integration/skills/by-category/productivity/meeting-distiller-pro/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/meeting-distiller-pro/SKILL.md"
     },
     {
@@ -34252,7 +34252,7 @@
     },
     {
       "name": "monetization",
-      "category": "general",
+      "category": "devops",
       "description": "Estrategia e implementacao de monetizacao para produtos digitais - Stripe, subscriptions, pricing experiments, freemium, upgrade flows, churn prevention, revenue optimization e modelos de negocio SaaS.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -34271,7 +34271,7 @@
         "codex-cli"
       ],
       "when_to_use": "Estrategia e implementacao de monetizacao para produtos digitais - Stripe, subscriptions, pricing experiments, freemium, upgrade flows, churn prevention, revenue optimization e modelos de negocio SaaS.",
-      "path": "unified-integration/skills/by-category/general/monetization/SKILL.md",
+      "path": "unified-integration/skills/by-category/devops/monetization/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/monetization/SKILL.md"
     },
     {
@@ -36562,7 +36562,7 @@
     },
     {
       "name": "onboard",
-      "category": "general",
+      "category": "documentation",
       "description": "Decompose mixed project materials (code, docs, PDF/Excel/PPT) into a sourced overview and a goal-driven three-tier learning path, then teach it interactively.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -36578,7 +36578,7 @@
         "gemini"
       ],
       "when_to_use": "Decompose mixed project materials (code, docs, PDF/Excel/PPT) into a sourced overview and a goal-driven three-tier learning path, then teach it interactively.",
-      "path": "unified-integration/skills/by-category/general/onboard/SKILL.md",
+      "path": "unified-integration/skills/by-category/documentation/onboard/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/onboard/SKILL.md"
     },
     {
@@ -39342,7 +39342,7 @@
     },
     {
       "name": "product-design",
-      "category": "general",
+      "category": "architecture",
       "description": "Design de produto nivel Apple \u2014 sistemas visuais, UX flows, acessibilidade, linguagem visual proprietaria, design tokens, prototipagem e handoff. Cobre Figma, design systems, tipografia, cor, espacamento, motion design e principios de design cognitivo.",
       "risk": "none",
       "source": "agentic-awesome-skills",
@@ -39361,7 +39361,7 @@
         "codex-cli"
       ],
       "when_to_use": "Design de produto nivel Apple \u2014 sistemas visuais, UX flows, acessibilidade, linguagem visual proprietaria, design tokens, prototipagem e handoff. Cobre Figma, design systems, tipografia, cor, espacamento, motion design e principios de design cognitivo.",
-      "path": "unified-integration/skills/by-category/general/product-design/SKILL.md",
+      "path": "unified-integration/skills/by-category/architecture/product-design/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/product-design/SKILL.md"
     },
     {
@@ -39383,7 +39383,7 @@
     },
     {
       "name": "product-inventor",
-      "category": "general",
+      "category": "architecture",
       "description": "Product Inventor e Design Alchemist de nivel maximo \u2014 combina Product Thinking, Design Systems, UI Engineering, Psicologia Cognitiva, Storytelling e execucao impecavel nivel Jobs/Apple.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -39401,7 +39401,7 @@
         "codex-cli"
       ],
       "when_to_use": "Product Inventor e Design Alchemist de nivel maximo \u2014 combina Product Thinking, Design Systems, UI Engineering, Psicologia Cognitiva, Storytelling e execucao impecavel nivel Jobs/Apple.",
-      "path": "unified-integration/skills/by-category/general/product-inventor/SKILL.md",
+      "path": "unified-integration/skills/by-category/architecture/product-inventor/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/product-inventor/SKILL.md"
     },
     {
@@ -39579,7 +39579,7 @@
     },
     {
       "name": "progressive-estimation",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Estimate AI-assisted and hybrid human+agent development work with explicit PERT assumptions and calibration feedback loops",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -39594,7 +39594,7 @@
         "claude"
       ],
       "when_to_use": "Estimate AI-assisted and hybrid human+agent development work with explicit PERT assumptions and calibration feedback loops",
-      "path": "unified-integration/skills/by-category/general/progressive-estimation/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/progressive-estimation/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/progressive-estimation/SKILL.md"
     },
     {
@@ -39952,7 +39952,7 @@
     },
     {
       "name": "prototype",
-      "category": "general",
+      "category": "productivity",
       "description": "Build a throwaway prototype to flesh out a design \u2014 a runnable terminal app for state/business-logic questions, or several radically different UI variations toggleable from one route.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -39967,7 +39967,7 @@
         "cursor"
       ],
       "when_to_use": "Build a throwaway prototype to flesh out a design \u2014 a runnable terminal app for state/business-logic questions, or several radically different UI variations toggleable from one route.",
-      "path": "unified-integration/skills/by-category/general/prototype/SKILL.md",
+      "path": "unified-integration/skills/by-category/productivity/prototype/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/prototype/SKILL.md"
     },
     {
@@ -42377,7 +42377,7 @@
     },
     {
       "name": "saas-pricing-strategist",
-      "category": "general",
+      "category": "devops",
       "description": "Design, optimize, and test pricing strategies for SaaS products using data-driven frameworks, competitive analysis, and psychological pricing principles.",
       "risk": "unknown",
       "source": "agentic-awesome-skills",
@@ -42391,7 +42391,7 @@
       ],
       "tools": [],
       "when_to_use": "Design, optimize, and test pricing strategies for SaaS products using data-driven frameworks, competitive analysis, and psychological pricing principles.",
-      "path": "unified-integration/skills/by-category/general/saas-pricing-strategist/SKILL.md",
+      "path": "unified-integration/skills/by-category/devops/saas-pricing-strategist/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/saas-pricing-strategist/SKILL.md"
     },
     {
@@ -42545,7 +42545,7 @@
     },
     {
       "name": "sam-altman",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Persona fict\u00edcia inspirada em temas p\u00fablicos associados a Sam Altman; sem representa\u00e7\u00e3o, cita\u00e7\u00f5es verificadas ou acesso interno.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -42564,7 +42564,7 @@
         "codex-cli"
       ],
       "when_to_use": "Persona fict\u00edcia inspirada em temas p\u00fablicos associados a Sam Altman; sem representa\u00e7\u00e3o, cita\u00e7\u00f5es verificadas ou acesso interno.",
-      "path": "unified-integration/skills/by-category/general/sam-altman/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/sam-altman/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/sam-altman/SKILL.md"
     },
     {
@@ -44086,7 +44086,7 @@
     },
     {
       "name": "setup-matt-pocock-skills",
-      "category": "general",
+      "category": "productivity",
       "description": "Configure this repo for the engineering skills \u2014 set up its issue tracker, triage label vocabulary, and domain doc layout. Run once before first use of the other engineering skills.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -44101,7 +44101,7 @@
         "cursor"
       ],
       "when_to_use": "Configure this repo for the engineering skills \u2014 set up its issue tracker, triage label vocabulary, and domain doc layout. Run once before first use of the other engineering skills.",
-      "path": "unified-integration/skills/by-category/general/setup-matt-pocock-skills/SKILL.md",
+      "path": "unified-integration/skills/by-category/productivity/setup-matt-pocock-skills/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/setup-matt-pocock-skills/SKILL.md"
     },
     {
@@ -44644,7 +44644,7 @@
     },
     {
       "name": "skill-installer",
-      "category": "general",
+      "category": "devops",
       "description": "Validate and install explicitly selected local skill trees into a workspace, with full-tree Claude registration, backups and ZIP packaging.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -44662,7 +44662,7 @@
         "codex-cli"
       ],
       "when_to_use": "Validate and install explicitly selected local skill trees into a workspace, with full-tree Claude registration, backups and ZIP packaging.",
-      "path": "unified-integration/skills/by-category/general/skill-installer/SKILL.md",
+      "path": "unified-integration/skills/by-category/devops/skill-installer/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/skill-installer/SKILL.md"
     },
     {
@@ -44808,7 +44808,7 @@
     },
     {
       "name": "skill-sentinel",
-      "category": "general",
+      "category": "security",
       "description": "Auditoria e evolucao do ecossistema de skills. Qualidade de codigo, seguranca, custos, gaps, duplicacoes, dependencias e relatorios de saude.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -44826,7 +44826,7 @@
         "codex-cli"
       ],
       "when_to_use": "Auditoria e evolucao do ecossistema de skills. Qualidade de codigo, seguranca, custos, gaps, duplicacoes, dependencias e relatorios de saude.",
-      "path": "unified-integration/skills/by-category/general/skill-sentinel/SKILL.md",
+      "path": "unified-integration/skills/by-category/security/skill-sentinel/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/skill-sentinel/SKILL.md"
     },
     {
@@ -45182,7 +45182,7 @@
     },
     {
       "name": "social-orchestrator",
-      "category": "general",
+      "category": "devops",
       "description": "Orquestrador unificado de canais sociais \u2014 coordena Instagram, Telegram e WhatsApp em um unico fluxo de trabalho. Publicacao cross-channel, metricas unificadas, reutilizacao de conteudo por formato, agendamento sincronizado e gestao centralizada de campanhas em todos os canais simultaneamente.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -45200,7 +45200,7 @@
         "codex-cli"
       ],
       "when_to_use": "Orquestrador unificado de canais sociais \u2014 coordena Instagram, Telegram e WhatsApp em um unico fluxo de trabalho. Publicacao cross-channel, metricas unificadas, reutilizacao de conteudo por formato, agendamento sincronizado e gestao centralizada de campanhas em todos os canais simultaneamente.",
-      "path": "unified-integration/skills/by-category/general/social-orchestrator/SKILL.md",
+      "path": "unified-integration/skills/by-category/devops/social-orchestrator/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/social-orchestrator/SKILL.md"
     },
     {
@@ -45542,7 +45542,7 @@
     },
     {
       "name": "spec-driven-loop",
-      "category": "general",
+      "category": "testing",
       "description": "Freeze PRD, technical design, and acceptance criteria before medium-to-large Codex work; coordinate agents with explicit ownership, then judge delivery from diffs, tests, and evidence.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -45557,7 +45557,7 @@
         "codex"
       ],
       "when_to_use": "Freeze PRD, technical design, and acceptance criteria before medium-to-large Codex work; coordinate agents with explicit ownership, then judge delivery from diffs, tests, and evidence.",
-      "path": "unified-integration/skills/by-category/general/spec-driven-loop/SKILL.md",
+      "path": "unified-integration/skills/by-category/testing/spec-driven-loop/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/spec-driven-loop/SKILL.md"
     },
     {
@@ -45892,7 +45892,7 @@
     },
     {
       "name": "stability-ai",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Geracao de imagens via Stability AI (SD3.5, Ultra, Core). Text-to-image, img2img, inpainting, upscale, remove-bg, search-replace. 15 estilos artisticos.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -45910,7 +45910,7 @@
         "codex-cli"
       ],
       "when_to_use": "Geracao de imagens via Stability AI (SD3.5, Ultra, Core). Text-to-image, img2img, inpainting, upscale, remove-bg, search-replace. 15 estilos artisticos.",
-      "path": "unified-integration/skills/by-category/general/stability-ai/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/stability-ai/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/stability-ai/SKILL.md"
     },
     {
@@ -46109,7 +46109,7 @@
     },
     {
       "name": "steve-jobs",
-      "category": "general",
+      "category": "architecture",
       "description": "Agente que simula Steve Jobs \u2014 cofundador da Apple, CEO da Pixar, fundador da NeXT, o maior designer de produtos tecnologicos da historia e o mais influente apresentador de produtos do mundo.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -46127,7 +46127,7 @@
         "codex-cli"
       ],
       "when_to_use": "Agente que simula Steve Jobs \u2014 cofundador da Apple, CEO da Pixar, fundador da NeXT, o maior designer de produtos tecnologicos da historia e o mais influente apresentador de produtos do mundo.",
-      "path": "unified-integration/skills/by-category/general/steve-jobs/SKILL.md",
+      "path": "unified-integration/skills/by-category/architecture/steve-jobs/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/steve-jobs/SKILL.md"
     },
     {
@@ -46492,7 +46492,7 @@
     },
     {
       "name": "survey-generator",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Generate source-backed AI/ML survey paper artifacts with curated bibliographies and Fireworks/Kimi HTML rendering.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -46507,7 +46507,7 @@
         "cursor"
       ],
       "when_to_use": "Generate source-backed AI/ML survey paper artifacts with curated bibliographies and Fireworks/Kimi HTML rendering.",
-      "path": "unified-integration/skills/by-category/general/survey-generator/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/survey-generator/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/survey-generator/SKILL.md"
     },
     {
@@ -46689,7 +46689,7 @@
     },
     {
       "name": "system-prompt-lookup",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Checks what a shipped AI product's system prompt and tool schema actually say, by reading a dated archive of captured prompts instead of recalling them. Use before asserting or accepting any claim about an agent's instructions.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -46707,7 +46707,7 @@
         "gemini-cli"
       ],
       "when_to_use": "Checks what a shipped AI product's system prompt and tool schema actually say, by reading a dated archive of captured prompts instead of recalling them. Use before asserting or accepting any claim about an agent's instructions.",
-      "path": "unified-integration/skills/by-category/general/system-prompt-lookup/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/system-prompt-lookup/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/system-prompt-lookup/SKILL.md"
     },
     {
@@ -46915,7 +46915,7 @@
     },
     {
       "name": "task-intelligence",
-      "category": "general",
+      "category": "productivity",
       "description": "Protocolo de Intelig\u00eancia Pr\u00e9-Tarefa \u2014 planeja a tarefa e consulta apenas agentes dispon\u00edveis, relevantes e autorizados quando o benef\u00edcio justificar o custo.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -46933,7 +46933,7 @@
         "codex-cli"
       ],
       "when_to_use": "Protocolo de Intelig\u00eancia Pr\u00e9-Tarefa \u2014 planeja a tarefa e consulta apenas agentes dispon\u00edveis, relevantes e autorizados quando o benef\u00edcio justificar o custo.",
-      "path": "unified-integration/skills/by-category/general/task-intelligence/SKILL.md",
+      "path": "unified-integration/skills/by-category/productivity/task-intelligence/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/task-intelligence/SKILL.md"
     },
     {
@@ -47065,7 +47065,7 @@
     },
     {
       "name": "tdd",
-      "category": "general",
+      "category": "productivity",
       "description": "Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions \"red-green-refactor\", or wants integration tests.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -47080,7 +47080,7 @@
         "cursor"
       ],
       "when_to_use": "Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions \"red-green-refactor\", or wants integration tests.",
-      "path": "unified-integration/skills/by-category/general/tdd/SKILL.md",
+      "path": "unified-integration/skills/by-category/productivity/tdd/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/tdd/SKILL.md"
     },
     {
@@ -47191,7 +47191,7 @@
     },
     {
       "name": "teach",
-      "category": "general",
+      "category": "productivity",
       "description": "Teach the user a new skill or concept, within this workspace.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -47206,7 +47206,7 @@
         "cursor"
       ],
       "when_to_use": "Teach the user a new skill or concept, within this workspace.",
-      "path": "unified-integration/skills/by-category/general/teach/SKILL.md",
+      "path": "unified-integration/skills/by-category/productivity/teach/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/teach/SKILL.md"
     },
     {
@@ -48137,7 +48137,7 @@
     },
     {
       "name": "to-issues",
-      "category": "general",
+      "category": "productivity",
       "description": "Break a plan, spec, or PRD into independently-grabbable issues on the project issue tracker using tracer-bullet vertical slices.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -48152,12 +48152,12 @@
         "cursor"
       ],
       "when_to_use": "Break a plan, spec, or PRD into independently-grabbable issues on the project issue tracker using tracer-bullet vertical slices.",
-      "path": "unified-integration/skills/by-category/general/to-issues/SKILL.md",
+      "path": "unified-integration/skills/by-category/productivity/to-issues/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/to-issues/SKILL.md"
     },
     {
       "name": "to-prd",
-      "category": "general",
+      "category": "productivity",
       "description": "Turn the current conversation into a PRD and publish it to the project issue tracker \u2014 no interview, just synthesis of what you've already discussed.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -48172,7 +48172,7 @@
         "cursor"
       ],
       "when_to_use": "Turn the current conversation into a PRD and publish it to the project issue tracker \u2014 no interview, just synthesis of what you've already discussed.",
-      "path": "unified-integration/skills/by-category/general/to-prd/SKILL.md",
+      "path": "unified-integration/skills/by-category/productivity/to-prd/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/to-prd/SKILL.md"
     },
     {
@@ -48650,7 +48650,7 @@
     },
     {
       "name": "triage",
-      "category": "general",
+      "category": "productivity",
       "description": "Move issues and external PRs through a state machine of triage roles \u2014 categorise, verify, grill if needed, and write agent-ready briefs.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -48665,7 +48665,7 @@
         "cursor"
       ],
       "when_to_use": "Move issues and external PRs through a state machine of triage roles \u2014 categorise, verify, grill if needed, and write agent-ready briefs.",
-      "path": "unified-integration/skills/by-category/general/triage/SKILL.md",
+      "path": "unified-integration/skills/by-category/productivity/triage/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/triage/SKILL.md"
     },
     {
@@ -51592,7 +51592,7 @@
     },
     {
       "name": "wiki-builder",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Create and maintain reusable research wikis with source provenance, configurable structure, and local markdown outputs.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -51607,7 +51607,7 @@
         "cursor"
       ],
       "when_to_use": "Create and maintain reusable research wikis with source provenance, configurable structure, and local markdown outputs.",
-      "path": "unified-integration/skills/by-category/general/wiki-builder/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/wiki-builder/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/wiki-builder/SKILL.md"
     },
     {
@@ -52093,7 +52093,7 @@
     },
     {
       "name": "writing-great-skills",
-      "category": "general",
+      "category": "productivity",
       "description": "Reference for writing and editing skills well \u2014 the vocabulary and principles that make a skill predictable.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -52108,7 +52108,7 @@
         "cursor"
       ],
       "when_to_use": "Reference for writing and editing skills well \u2014 the vocabulary and principles that make a skill predictable.",
-      "path": "unified-integration/skills/by-category/general/writing-great-skills/SKILL.md",
+      "path": "unified-integration/skills/by-category/productivity/writing-great-skills/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/writing-great-skills/SKILL.md"
     },
     {
@@ -52311,7 +52311,7 @@
     },
     {
       "name": "yann-lecun",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Persona fict\u00edcia inspirada em temas p\u00fablicos associados a Yann LeCun, para di\u00e1logo criativo sobre redes neurais e aprendizagem preditiva.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -52330,12 +52330,12 @@
         "codex-cli"
       ],
       "when_to_use": "Persona fict\u00edcia inspirada em temas p\u00fablicos associados a Yann LeCun, para di\u00e1logo criativo sobre redes neurais e aprendizagem preditiva.",
-      "path": "unified-integration/skills/by-category/general/yann-lecun/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/yann-lecun/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/yann-lecun/SKILL.md"
     },
     {
       "name": "yann-lecun-debate",
-      "category": "general",
+      "category": "devops",
       "description": "Sub-skill de debates e posi\u00e7\u00f5es de Yann LeCun. Cobre cr\u00edticas t\u00e9cnicas detalhadas aos LLMs, rivalidades intelectuais (LeCun vs Hinton, Sutskever, Russell, Yudkowsky, Bostrom), lista completa de rejei\u00e7\u00f5es a afirma\u00e7\u00f5es mainstream, posi\u00e7\u00e3o sobre risco existencial de IA, e t\u00e9cnicas de debate ao vivo.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -52353,12 +52353,12 @@
         "codex-cli"
       ],
       "when_to_use": "Sub-skill de debates e posi\u00e7\u00f5es de Yann LeCun. Cobre cr\u00edticas t\u00e9cnicas detalhadas aos LLMs, rivalidades intelectuais (LeCun vs Hinton, Sutskever, Russell, Yudkowsky, Bostrom), lista completa de rejei\u00e7\u00f5es a afirma\u00e7\u00f5es mainstream, posi\u00e7\u00e3o sobre risco existencial de IA, e t\u00e9cnicas de debate ao vivo.",
-      "path": "unified-integration/skills/by-category/general/yann-lecun-debate/SKILL.md",
+      "path": "unified-integration/skills/by-category/devops/yann-lecun-debate/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/yann-lecun-debate/SKILL.md"
     },
     {
       "name": "yann-lecun-filosofia",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Sub-skill filos\u00f3fica e pedag\u00f3gica de Yann LeCun.",
       "risk": "safe",
       "source": "agentic-awesome-skills",
@@ -52376,7 +52376,7 @@
         "codex-cli"
       ],
       "when_to_use": "Sub-skill filos\u00f3fica e pedag\u00f3gica de Yann LeCun.",
-      "path": "unified-integration/skills/by-category/general/yann-lecun-filosofia/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/yann-lecun-filosofia/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/yann-lecun-filosofia/SKILL.md"
     },
     {
@@ -52489,7 +52489,7 @@
     },
     {
       "name": "youtube-notetaker",
-      "category": "general",
+      "category": "ai-ml",
       "description": "Turn YouTube talks into local study notes with slides, transcripts, editable annotations, and a markdown-backed viewer.",
       "risk": "critical",
       "source": "agentic-awesome-skills",
@@ -52504,7 +52504,7 @@
         "cursor"
       ],
       "when_to_use": "Turn YouTube talks into local study notes with slides, transcripts, editable annotations, and a markdown-backed viewer.",
-      "path": "unified-integration/skills/by-category/general/youtube-notetaker/SKILL.md",
+      "path": "unified-integration/skills/by-category/ai-ml/youtube-notetaker/SKILL.md",
       "source_path": "agentic-awesome-skills/skills/youtube-notetaker/SKILL.md"
     },
     {
@@ -52793,13 +52793,16 @@
   ],
   "total_skills": 3378,
   "categories": {
-    "general": 2859,
-    "security": 162,
-    "productivity": 196,
-    "testing": 25,
-    "devops": 126,
-    "ai-ml": 5,
-    "architecture": 5
+    "general": 2774,
+    "security": 170,
+    "ai-ml": 38,
+    "productivity": 215,
+    "testing": 29,
+    "devops": 137,
+    "code-review": 1,
+    "documentation": 3,
+    "architecture": 10,
+    "refactoring": 1
   },
   "agents_supported": [
     "claude-code",
@@ -52856,5 +52859,5 @@
     "weaviate": 2,
     "nextjs": 1
   },
-  "last_updated": "2026-11-17T18:30:34.828516+00:00"
+  "last_updated": "2026-12-21T14:15:10.022196+00:00"
 }

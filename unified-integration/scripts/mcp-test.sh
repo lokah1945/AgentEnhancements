@@ -75,9 +75,9 @@ from api_config import server_state
 
 name = sys.argv[1]
 home = Path.home()
-claude = Path(os.environ.get('CLAUDE_CONFIG_DIR', home / '.claude'))
-codex = Path(os.environ.get('CODEX_HOME', home / '.codex'))
-opencode = Path(os.environ.get('XDG_CONFIG_HOME', home / '.config')) / 'opencode'
+claude = Path(os.environ.get('CLAUDE_CONFIG_DIR') or home / '.claude')
+codex = Path(os.environ.get('CODEX_HOME') or home / '.codex')
+opencode = Path(os.environ.get('XDG_CONFIG_HOME') or home / '.config') / 'opencode'
 claude_mcp = claude / '.claude.json' if os.environ.get('CLAUDE_CONFIG_DIR') else home / '.claude.json'
 configs = [claude_mcp, Path(sys.argv[2]) / '.mcp.json',
            codex / 'config.toml', opencode / 'opencode.json', opencode / 'opencode.jsonc']

@@ -22,6 +22,10 @@ if [ -L "$UNIFIED_DIR/memory" ] || [ -L "$(dirname "$LOG_FILE")" ] || [ -L "$LOG
     echo "Refusing symlinked consent storage" >&2
     exit 1
 fi
+if ! command -v jq >/dev/null 2>&1; then
+    echo "[consent] jq is required to write the consent audit record (refusing)" >&2
+    exit 1
+fi
 mkdir -p "$(dirname "$LOG_FILE")"
 chmod 700 "$(dirname "$LOG_FILE")"
 touch "$LOG_FILE"
@@ -39,7 +43,16 @@ fi
 # Sample hash untuk audit trail (evidence bila ada dispute)
 sample_hash="null"
 if [ -f "$sample" ]; then
-    sample_hash=$(sha256sum "$sample" | awk '{print $1}')
+    # sha256sum is GNU-only; stock macOS ships shasum, and python3 is a
+    # last resort. A hashing failure must not abort before the audit record.
+    if command -v sha256sum >/dev/null 2>&1; then
+        sample_hash=$(sha256sum "$sample" | awk '{print $1}') || sample_hash="unavailable"
+    elif command -v shasum >/dev/null 2>&1; then
+        sample_hash=$(shasum -a 256 "$sample" | awk '{print $1}') || sample_hash="unavailable"
+    else
+        sample_hash=$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$sample" 2>/dev/null) || sample_hash="unavailable"
+    fi
+    [ -n "$sample_hash" ] || sample_hash="unavailable"
 fi
 
 ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
@@ -57,6 +70,9 @@ echo "  - Voice cloning / personalized video generation"
 echo "  - Data diproses oleh third-party (HeyGen / ElevenLabs)"
 echo "  - Audit trail disimpan; persetujuan dan retensi mengikuti kebijakan operator"
 echo ""
+# Record whether the answer came from a terminal or a pipe so the audit trail
+# is honest that a scripted caller (not necessarily a human) approved.
+if [ -t 0 ]; then approval_channel="tty"; else approval_channel="stdin"; fi
 # EOF (non-interactive / CI) is treated as a refusal, not a crash,
 # so the decision still lands in the audit log.
 if ! read -r -p "Setujui? (y/n): " confirm; then
@@ -82,7 +98,8 @@ entry=$(jq -c -n \
   --arg hash "$sample_hash" \
   --arg approver "$approver" \
   --arg decision "$decision" \
-  '{timestamp: $ts, purpose: $purpose, sample_ref: $sample, sample_sha256: $hash, approver: $approver, decision: $decision}')
+  --arg channel "$approval_channel" \
+  '{timestamp: $ts, purpose: $purpose, sample_ref: $sample, sample_sha256: $hash, approver: $approver, decision: $decision, approval_channel: $channel}')
 
 entry=$(python3 -c '
 import json, sys

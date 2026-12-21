@@ -50,6 +50,30 @@ def _parent_pid(stat_text: str) -> int | None:
         return None
 
 
+_INIT_NAMES = frozenset({
+    "init", "systemd", "tini", "dumb-init", "docker-init", "catatonit",
+    "s6-svscan", "runit", "runsvdir", "launchd", "podman-init", "openrc-init",
+})
+
+
+def _pid1_is_init(proc_root: Path) -> bool:
+    """True when PID 1 is unreadable or a known init/reaper.
+
+    A host that is itself PID 1 (container entrypoint without an init) is a
+    legitimate live parent for its gateway; only a real reaper adopting an
+    orphan makes ppid == 1 mean "host gone".
+    """
+    try:
+        raw = (proc_root / "1" / "cmdline").read_bytes()
+    except OSError:
+        return True
+    argv0 = raw.split(b"\0", 1)[0].decode("utf-8", "replace").strip()
+    if not argv0:
+        return True
+    name = argv0.rsplit("/", 1)[-1].lower()
+    return name in _INIT_NAMES or name.startswith("systemd")
+
+
 def parent_alive(proc_root: Path, pid: int) -> bool:
     """False only when /proc proves the owning host is gone.
 
@@ -60,8 +84,10 @@ def parent_alive(proc_root: Path, pid: int) -> bool:
     if stat_text is None:
         return True
     ppid = _parent_pid(stat_text)
-    if ppid in (None, 0, 1):
+    if ppid in (None, 0):
         return False
+    if ppid == 1:
+        return not _pid1_is_init(proc_root)
     return (proc_root / str(ppid)).is_dir()
 
 

@@ -224,6 +224,19 @@ def observer_context(agent: str) -> str:
         return ""
 
 
+def _clean(text: str) -> str:
+    """Replace lone surrogates (valid in JSON, unencodable in UTF-8)."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _safe_memory(call, *args, **kwargs) -> None:
+    """Run a memory side effect; a storage failure must never drop context."""
+    try:
+        call(*args, **kwargs)
+    except Exception:  # noqa: BLE001 - memory is advisory
+        pass
+
+
 def handle(agent: str, event: dict) -> str:
     """Persist lifecycle facts and return context for startup or prompt hooks."""
     name = event.get("hook_event_name", "")
@@ -233,7 +246,7 @@ def handle(agent: str, event: dict) -> str:
     # profile) adds an opaque memory_scope so their notes never mix.
     scope = str(event.get("memory_scope") or "")[:200]
     memory = AgentMemory(agent, project=f"{cwd}#{scope}" if scope else str(cwd))
-    memory.cleanup_expired()
+    _safe_memory(memory.cleanup_expired)
     session = str(event.get("session_id") or "unknown")[:200]
     session_key = hashlib.sha256(session.encode()).hexdigest()[:24]
     if name == "SessionStart":
@@ -241,7 +254,10 @@ def handle(agent: str, event: dict) -> str:
         observer = observer_context(agent)
         if observer:
             parts.append(observer)
-        previous = memory.list("session_context", limit=5)
+        try:
+            previous = memory.list("session_context", limit=5)
+        except Exception:  # noqa: BLE001 - recall is advisory
+            previous = []
         lines = [redact(f"- {item['key']}: {item['value']}") for item in previous]
         if lines:
             parts.append(clamp_to_budget(
@@ -257,20 +273,23 @@ def handle(agent: str, event: dict) -> str:
             return "\n\n".join(parts)
         return ""
     if name == "UserPromptSubmit":
-        prompt = str(event.get("prompt") or "")
+        prompt = _clean(str(event.get("prompt") or ""))
         # Memory effects run exactly once per prompt, before and
         # independently of any preflight mode (CONTRACT 8.5).
-        memory.save(
-            f"session:{session_key}:task", redact(prompt)[:MAX_MEMORY], ttl_days=7
+        _safe_memory(
+            memory.save,
+            f"session:{session_key}:task", _clean(redact(prompt))[:MAX_MEMORY],
+            ttl_days=7,
         )
         return prompt_context(agent, prompt, event)[:MAX_CONTEXT]
     if name in {"PreToolUse", "PostToolUse"}:
         # Tool bodies can contain secrets, source files, or huge output.
         # Record only a bounded tool name; never raw shell input/output.
         tool = str(event.get("tool_name") or "unknown")[:100]
-        memory.save(
+        _safe_memory(
+            memory.save,
             f"session:{session_key}:last_tool",
-            tool,
+            _clean(tool),
             memory_type="session_context",
             metadata={"event": name},
             ttl_days=7,
@@ -278,9 +297,10 @@ def handle(agent: str, event: dict) -> str:
     elif name == "Stop":
         message = event.get("last_assistant_message")
         if isinstance(message, str) and message.strip():
-            memory.save(
+            _safe_memory(
+                memory.save,
                 f"session:{session_key}:summary",
-                redact(message)[:MAX_MEMORY],
+                _clean(redact(message))[:MAX_MEMORY],
                 memory_type="session_context",
                 ttl_days=7,
             )
@@ -323,7 +343,7 @@ def main() -> None:
             fallback = context
             if (event.get("hook_event_name") == "UserPromptSubmit"
                     and context.startswith("AgentEnhancements preflight")):
-                fallback = skill_context(args.agent, str(event.get("prompt") or ""))
+                fallback = skill_context(args.agent, _clean(str(event.get("prompt") or "")))
             print(json.dumps({"context": context, "fallback": fallback}))
         elif context:
             if args.text:

@@ -49,9 +49,12 @@ def load_roadmap_ids(root: Path) -> Set[str]:
         return set()
     try:
         data = json.loads(roadmap.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
+    except (ValueError, OSError):
         return set()
-    return {server.get("id") for server in data.get("servers", []) if server.get("id")}
+    if not isinstance(data, dict):
+        return set()
+    return {server.get("id") for server in data.get("servers", [])
+            if isinstance(server, dict) and server.get("id")}
 
 
 def validate_category(
@@ -67,8 +70,11 @@ def validate_category(
     for json_path in sorted(cat_dir.glob("*.json")):
         try:
             data = json.loads(json_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
+        except (ValueError, OSError) as exc:
             errors.append(f"JSON error di {json_path}: {exc}")
+            continue
+        if not isinstance(data, dict):
+            errors.append(f"{json_path.name}: manifest harus berupa objek JSON")
             continue
         missing = EXPECTED_FIELDS - data.keys()
         if missing:
@@ -85,7 +91,7 @@ def validate_category(
         if not data.get("mcp_servers_suggested"):
             warnings.append(f"{json_path.name}: mcp_servers_suggested kosong")
         # Suggested MCP servers must exist in the roadmap catalog
-        for server_id in data.get("mcp_servers_suggested", []):
+        for server_id in data.get("mcp_servers_suggested") or []:
             if roadmap_ids and server_id not in roadmap_ids:
                 errors.append(
                     f"{json_path.name}: mcp_servers_suggested '{server_id}' "
@@ -97,12 +103,19 @@ def validate_category(
         if not guide.is_file():
             warnings.append(f"SKILL.md hilang: plugin-catalog/{category}/{slug}/SKILL.md")
         # Validate referenced paths exist
-        for sf in data.get("skill_files", []):
-            ref = root / sf["path"]
+        for sf in data.get("skill_files") or []:
+            sf_path = sf.get("path") if isinstance(sf, dict) else None
+            if not isinstance(sf_path, str) or not sf_path:
+                errors.append(f"{json_path.name}: skill_files entry tanpa 'path'")
+                continue
+            ref = root / sf_path
             if not ref.exists():
-                errors.append(f"{json_path.name}: referensi path tidak ada: {sf['path']}")
+                errors.append(f"{json_path.name}: referensi path tidak ada: {sf_path}")
         # sub_skills with an explicit path must point at a real file
-        for sub in data.get("sub_skills", []):
+        for sub in data.get("sub_skills") or []:
+            if not isinstance(sub, dict):
+                errors.append(f"{json_path.name}: sub_skills entry bukan objek")
+                continue
             sub_path = sub.get("path")
             if sub_path and not (root / sub_path).is_file():
                 errors.append(
@@ -127,11 +140,17 @@ def validate_catalog_index(root: Path, errors: List[str],
         return 0
     try:
         data = json.loads(index_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (ValueError, OSError) as exc:
         errors.append(f"catalog.json tidak valid: {exc}")
+        return 0
+    if not isinstance(data, dict):
+        errors.append("catalog.json tidak valid: top level harus berupa objek")
         return 0
     total = 0
     skills = data.get("skills", [])
+    if not isinstance(skills, list):
+        errors.append("catalog.json: 'skills' harus berupa list")
+        return 0
     if data.get("total_plugins") != len(skills):
         errors.append(
             f"catalog.json: total_plugins {data.get('total_plugins')} "
@@ -139,11 +158,18 @@ def validate_catalog_index(root: Path, errors: List[str],
         )
     for entry in skills:
         total += 1
+        if not isinstance(entry, dict):
+            errors.append("catalog.json: entry bukan objek")
+            continue
         if index_keys is not None:
             index_keys.add((entry.get("category"), entry.get("slug")))
-        manifest = root / entry["manifest_path"]
+        manifest_rel = entry.get("manifest_path")
+        if not isinstance(manifest_rel, str) or not manifest_rel:
+            errors.append(f"catalog.json[{entry.get('id')}]: manifest_path hilang")
+            continue
+        manifest = root / manifest_rel
         if not manifest.is_file():
-            errors.append(f"catalog.json: manifest tidak ada: {entry['manifest_path']}")
+            errors.append(f"catalog.json: manifest tidak ada: {manifest_rel}")
             continue
         # Index MCP refs must match the roadmap and the source manifest
         for server_id in entry.get("mcp_servers", []):
@@ -154,14 +180,16 @@ def validate_catalog_index(root: Path, errors: List[str],
                 )
         try:
             manifest_data = json.loads(manifest.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+        except (ValueError, OSError):
+            continue
+        if not isinstance(manifest_data, dict):
             continue
         if set(entry.get("mcp_servers", [])) != set(
             manifest_data.get("mcp_servers_suggested", [])
         ):
             errors.append(
                 f"catalog.json[{entry.get('id')}]: mcp_servers tidak sinkron "
-                f"dengan manifest {entry['manifest_path']}"
+                f"dengan manifest {manifest_rel}"
             )
     return total
 

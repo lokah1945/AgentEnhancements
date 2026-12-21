@@ -13,6 +13,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import time
 
 from project_paths import runtime_root
 
@@ -22,6 +23,33 @@ RECORD = "ae-runtime.json"
 PROTOCOL_CHECK = UI / "mcp-servers/check-protocol.py"
 # requirements.txt is locked for this interpreter floor (docs/UPDATING.md).
 MIN_PYTHON = (3, 11)
+# A stalled package index must not hang this process (and, through the
+# exclusive prepare lock, every other setup) forever.
+INSTALL_TIMEOUT = 900
+LOCK_WAIT = 1200
+
+
+def acquire_lock(lock) -> None:
+    """Take the exclusive prepare lock, waiting a bounded time."""
+    deadline = time.monotonic() + LOCK_WAIT
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise OSError("Timed out waiting for another runtime preparation")
+            time.sleep(0.2)
+
+
+def prune(generations: Path, keep: set[Path]) -> None:
+    """Remove superseded venv-* generations (best effort, never a symlink)."""
+    try:
+        for old in generations.glob("venv-*"):
+            if old not in keep and old.is_dir() and not old.is_symlink():
+                shutil.rmtree(old, ignore_errors=True)
+    except OSError:
+        pass
 RUNTIME_INVENTORY = """import mcp, PIL, yaml, tomlkit, json5, jsonschema, filelock
 from importlib.metadata import distributions
 import json
@@ -72,7 +100,8 @@ def install(directory: Path, identity: dict[str, str], lock_bytes: bytes) -> Non
                 [*pip, "check"],
             )
         for command in commands:
-            subprocess.run(command, check=True, stdout=sys.stderr)
+            subprocess.run(command, check=True, stdout=sys.stderr,
+                           timeout=INSTALL_TIMEOUT)
     subprocess.run([python, str(PROTOCOL_CHECK)],
                    check=True, stdout=sys.stderr, timeout=60)
     record = {**identity, "path": str(directory), "packages": packages(directory)}
@@ -117,7 +146,7 @@ def prepare() -> Path:
     generations = root / "environments"
     descriptor = os.open(root / ".prepare.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, "r+") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        acquire_lock(lock)
         lock_bytes = REQUIREMENTS.read_bytes()
         identity = {"requirements_sha256": hashlib.sha256(lock_bytes).hexdigest(),
                     "python": sys.version.split()[0], "platform": sysconfig.get_platform()}
@@ -143,6 +172,8 @@ def prepare() -> Path:
             install(candidate, identity, lock_bytes)
             verify_lock()
             activate(active, candidate)
+            # Keep the new generation and the one it replaced (rollback).
+            prune(generations, {candidate, current})
         except BaseException:
             if not active.is_symlink() or root / os.readlink(active) != candidate:
                 shutil.rmtree(candidate)

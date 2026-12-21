@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 import re
 import shlex
+import shutil
 import xml.etree.ElementTree as ElementTree
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -54,10 +55,12 @@ def die(message: str, exit_code: int = 1) -> None:
     print(f"[ae] {message}", file=sys.stderr)
     sys.exit(exit_code)
 
-def run_cmd(cmd: List[str], capture: bool = True) -> subprocess.CompletedProcess:
+def run_cmd(cmd: List[str], capture: bool = True,
+            timeout: float = 60) -> subprocess.CompletedProcess:
     """Run a command and return the result."""
     try:
-        return subprocess.run(cmd, capture_output=capture, text=True, check=False)
+        return subprocess.run(cmd, capture_output=capture, text=True,
+                              check=False, timeout=timeout)
     except Exception as e:
         die(f"command failed: {e}", 2)
 
@@ -159,53 +162,111 @@ def cmd_status(args: argparse.Namespace) -> None:
     }
     emit(status)
 
+def _pid_alive(pid: int) -> Optional[bool]:
+    """True/False when the PID's liveness is known, None when it cannot be told."""
+    if pid <= 0 or is_windows():
+        # os.kill(pid, 0) is not a probe on Windows; fall back to lock age.
+        return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return None
+    return True
+
+
+def _learning_lock_stale(lock_path: Path) -> bool:
+    """True only when the lock is provably abandoned."""
+    age = datetime.now(timezone.utc) - datetime.fromtimestamp(
+        lock_path.stat().st_mtime, timezone.utc)
+    content = lock_path.read_text().strip().split("\n")
+    pid = None
+    try:
+        pid = int(content[0])
+    except (ValueError, IndexError):
+        pass
+    complete = len(content) >= 2
+    if complete and pid is not None and _pid_alive(pid) is False:
+        # Owner was killed (SIGKILL/OOM/cron kill): do not block for an hour.
+        return True
+    if age <= timedelta(hours=1):
+        return False
+    if complete and pid is not None and _pid_alive(pid) and age <= timedelta(hours=24):
+        # Still-running owner (long run): do not steal its lock.
+        return False
+    return True
+
+
 def _acquire_learning_lock() -> Optional[Path]:
     """Acquire a file-based lock for learning execution.
 
     Returns the lock file path if acquired, None if another process holds the lock.
     """
     lock_path = SCHEDULE_STATE_DIR / "learning.lock"
-    try:
+    guard_path = SCHEDULE_STATE_DIR / "learning.lock.heal"
+
+    def create() -> Optional[Path]:
         # Use O_CREAT | O_EXCL for atomic lock creation
         fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(f"{os.getpid()}\n{datetime.now(timezone.utc).isoformat()}\n")
         return lock_path
+
+    try:
+        return create()
     except FileExistsError:
-        # A lock is only ever removed when it is provably old (mtime > 1h).
-        # Deleting a fresh, partially written lock would break mutual
-        # exclusion between two concurrent learning runs.
-        try:
-            age = datetime.now(timezone.utc) - datetime.fromtimestamp(
-                lock_path.stat().st_mtime, timezone.utc)
-            if age <= timedelta(hours=1):
-                return None
-            heal = True
-            content = lock_path.read_text().strip().split("\n")
-            if len(content) >= 2:
-                try:
-                    lock_time = datetime.fromisoformat(
-                        content[1].replace("Z", "+00:00"))
-                    heal = datetime.now(timezone.utc) - lock_time > timedelta(hours=1)
-                except ValueError:
-                    heal = True
-            if heal:
-                lock_path.unlink(missing_ok=True)
-                return _acquire_learning_lock()
-        except (OSError, ValueError, TypeError):
-            return None
-        return None
+        pass
     except Exception:
+        return None
+    # A lock is only ever removed when it is provably abandoned. Healing is
+    # serialised by an exclusive guard so two runs can never both delete the
+    # lock and each create their own.
+    try:
+        try:
+            gfd = os.open(guard_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            try:
+                gage = datetime.now(timezone.utc).timestamp() - guard_path.stat().st_mtime
+                if gage > 60:
+                    guard_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return None
+        os.close(gfd)
+        try:
+            if not _learning_lock_stale(lock_path):
+                return None
+            lock_path.unlink(missing_ok=True)
+            try:
+                return create()
+            except FileExistsError:
+                return None
+        finally:
+            guard_path.unlink(missing_ok=True)
+    except FileNotFoundError:
+        # The owner released between our attempts; try once more.
+        try:
+            return create()
+        except Exception:
+            return None
+    except (OSError, ValueError, TypeError):
         return None
 
 
 def _release_learning_lock(lock_path: Optional[Path]) -> None:
-    """Release the learning lock."""
-    if lock_path and lock_path.exists():
-        try:
-            lock_path.unlink()
-        except Exception:
-            pass
+    """Release the learning lock, only if this process still owns it."""
+    if not lock_path:
+        return
+    try:
+        owner = lock_path.read_text().split("\n", 1)[0].strip()
+        if owner != str(os.getpid()):
+            return
+        lock_path.unlink()
+    except Exception:
+        pass
 
 
 def cmd_learning(args: argparse.Namespace) -> None:
@@ -244,8 +305,13 @@ def cmd_learning(args: argparse.Namespace) -> None:
 
         evidence_items = []
         if log_dir.exists():
-            for obs_file in sorted(log_dir.glob("*.md")):
+            # Same glob as task-observer; only live (status == open)
+            # observations are evidence. Closed ones must not be re-staged.
+            for obs_file in sorted(log_dir.glob("[0-9]*.md")):
                 try:
+                    if task_observer._read_frontmatter(obs_file).get(
+                            "status", "open") != "open":
+                        continue
                     content = obs_file.read_text(encoding="utf-8", errors="replace")
                     if content.startswith("---"):
                         parts = content.split("---", 2)
@@ -353,6 +419,16 @@ def cmd_learning(args: argparse.Namespace) -> None:
                     items.append(item)
 
             try:
+                # stage_candidate rmtree()s an existing stage directory, which
+                # would discard reviewer edits; never restage over one.
+                existing = (task_observer.updates_dir(ws)
+                            / task_observer._now_date() / skill)
+                if existing.exists():
+                    proposal["stage_blocker"] = (
+                        f"already staged today: {existing} (kept; review or "
+                        "promote it, or remove it to restage)")
+                    proposal["staged"] = False
+                    continue
                 changes_lines = [f"Proposed updates based on {len(items)} observation(s):"]
                 for item in items:
                     changes_lines.append(f"- {extract_title(item['frontmatter'])}")
@@ -565,7 +641,19 @@ def _windows_task_xml(command: str, trigger_xml: str, cron_expr: str = "") -> st
         "</Task>\n"
     )
 
+def _today() -> str:
+    return datetime.now().strftime("%Y-%m-%d")
+
+
 def _cron_to_windows_trigger(cron_expr: str) -> Optional[str]:
+    """Convert a cron expression to Task Scheduler trigger XML (None if unsupported)."""
+    try:
+        return _cron_to_windows_trigger_impl(cron_expr)
+    except ValueError:
+        return None
+
+
+def _cron_to_windows_trigger_impl(cron_expr: str) -> Optional[str]:
     """Convert 5-field cron expression to Windows Task Scheduler trigger XML.
 
     Returns None if expression cannot be represented on Windows.
@@ -597,7 +685,7 @@ def _cron_to_windows_trigger(cron_expr: str) -> Optional[str]:
     if minute == "0" and hour == "0" and dom == "*" and month == "*" and dow == "*":
         return (
             "    <TimeTrigger>\n"
-            f"      <StartBoundary>T00:00:00</StartBoundary>\n"
+            f"      <StartBoundary>{_today()}T00:00:00</StartBoundary>\n"
             "      <Enabled>true</Enabled>\n"
             "      <Repetition>\n"
             "        <Interval>P1D</Interval>\n"
@@ -616,7 +704,7 @@ def _cron_to_windows_trigger(cron_expr: str) -> Optional[str]:
             return None
         return (
             "    <WeeklyTrigger>\n"
-            f"      <StartBoundary>T{hh:02d}:{mm:02d}:00</StartBoundary>\n"
+            f"      <StartBoundary>{_today()}T{hh:02d}:{mm:02d}:00</StartBoundary>\n"
             "      <Enabled>true</Enabled>\n"
             "      <DaysOfWeek>\n        <Sunday/>\n      </DaysOfWeek>\n"
             "      <WeeksInterval>1</WeeksInterval>\n"
@@ -631,7 +719,7 @@ def _cron_to_windows_trigger(cron_expr: str) -> Optional[str]:
         if dow in dow_map:
             return (
                 "    <WeeklyTrigger>\n"
-                f"      <StartBoundary>T{int(hour):02d}:{int(minute):02d}:00</StartBoundary>\n"
+                f"      <StartBoundary>{_today()}T{int(hour):02d}:{int(minute):02d}:00</StartBoundary>\n"
                 "      <Enabled>true</Enabled>\n"
                 f"      <DaysOfWeek>\n        <{dow_map[dow]}/>\n      </DaysOfWeek>\n"
                 "      <WeeksInterval>1</WeeksInterval>\n"
@@ -642,7 +730,7 @@ def _cron_to_windows_trigger(cron_expr: str) -> Optional[str]:
     if minute != "*" and hour != "*" and dom == "*" and month == "*" and dow == "1-5":
         return (
             "    <WeeklyTrigger>\n"
-            f"      <StartBoundary>T{int(hour):02d}:{int(minute):02d}:00</StartBoundary>\n"
+            f"      <StartBoundary>{_today()}T{int(hour):02d}:{int(minute):02d}:00</StartBoundary>\n"
             "      <Enabled>true</Enabled>\n"
             "      <DaysOfWeek>\n"
             "        <Monday/>\n        <Tuesday/>\n        <Wednesday/>\n"
@@ -656,7 +744,7 @@ def _cron_to_windows_trigger(cron_expr: str) -> Optional[str]:
     if minute == "0" and hour == "0" and dom == "1" and month == "*" and dow == "*":
         return (
             "    <MonthlyTrigger>\n"
-            "      <StartBoundary>T00:00:00</StartBoundary>\n"
+            f"      <StartBoundary>{_today()}T00:00:00</StartBoundary>\n"
             "      <Enabled>true</Enabled>\n"
             "      <DaysOfMonth>\n        <Day>1</Day>\n      </DaysOfMonth>\n"
             "      <Months>\n"
@@ -673,7 +761,7 @@ def _cron_to_windows_trigger(cron_expr: str) -> Optional[str]:
             if 1 <= dom_int <= 28:  # Only 1-28 safe for all months
                 return (
                     "    <MonthlyTrigger>\n"
-                    f"      <StartBoundary>T{int(hour):02d}:{int(minute):02d}:00</StartBoundary>\n"
+                    f"      <StartBoundary>{_today()}T{int(hour):02d}:{int(minute):02d}:00</StartBoundary>\n"
                     "      <Enabled>true</Enabled>\n"
                     f"      <DaysOfMonth>\n        <Day>{dom_int}</Day>\n      </DaysOfMonth>\n"
                     "      <Months>\n"
@@ -689,7 +777,7 @@ def _cron_to_windows_trigger(cron_expr: str) -> Optional[str]:
     if minute == "0" and hour == "0" and dom == "1" and month == "1" and dow == "*":
         return (
             "    <MonthlyTrigger>\n"
-            "      <StartBoundary>T00:00:00</StartBoundary>\n"
+            f"      <StartBoundary>{_today()}T00:00:00</StartBoundary>\n"
             "      <Enabled>true</Enabled>\n"
             "      <DaysOfMonth>\n        <Day>1</Day>\n      </DaysOfMonth>\n"
             "      <Months>\n        <January/>\n      </Months>\n"
@@ -725,8 +813,10 @@ def _cron_to_windows_trigger(cron_expr: str) -> Optional[str]:
                 if 0 <= h_int <= 23:
                     triggers.append(
                         "    <DailyTrigger>\n"
-                        f"      <StartBoundary>T{h_int:02d}:{int(minute):02d}:00</StartBoundary>\n"
+                        f"      <StartBoundary>{_today()}T{h_int:02d}:{int(minute):02d}:00</StartBoundary>\n"
                         "      <Enabled>true</Enabled>\n"
+                        "      <ScheduleByDay>\n        <DaysInterval>1</DaysInterval>\n"
+                        "      </ScheduleByDay>\n"
                         "    </DailyTrigger>"
                     )
             except ValueError:
@@ -801,13 +891,20 @@ def get_schedule_status() -> Dict[str, Any]:
         return _get_windows_task_status()
 
     # Linux/Unix: use crontab
-    result = run_cmd(["which", "crontab"])
-    crontab_available = result.returncode == 0
-
-    if not crontab_available:
+    if shutil.which("crontab") is None:
         return {
             "supported": False,
             "reason": "crontab not available",
+            "active": False,
+        }
+
+    probe = run_cmd(["crontab", "-l"])
+    if probe.returncode != 0 and "no crontab" not in (probe.stderr or "").lower():
+        # e.g. the user is listed in /etc/cron.deny: report, do not abort.
+        return {
+            "supported": False,
+            "reason": "crontab not usable: "
+                      + ((probe.stderr or "").strip()[:200] or f"exit {probe.returncode}"),
             "active": False,
         }
 

@@ -40,10 +40,10 @@ def lifecycle_hooks_missing(agent: str) -> list[str]:
     """
     home = Path.home()
     if agent == "claude-code":
-        base = Path(os.environ.get("CLAUDE_CONFIG_DIR", home / ".claude"))
+        base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
         path = base / "settings.json"
     else:
-        path = Path(os.environ.get("CODEX_HOME", home / ".codex")) / "hooks.json"
+        path = Path(os.environ.get("CODEX_HOME") or home / ".codex") / "hooks.json"
     try:
         hooks = read_json(path).get("hooks", {})
     except (OSError, ValueError, AttributeError, TypeError):
@@ -66,21 +66,27 @@ def lifecycle_hooks_missing(agent: str) -> list[str]:
 def targets(agents: list[str]) -> list[tuple[str, Path, dict]]:
     """Read the actual configuration file used by each selected host."""
     home = Path.home()
-    xdg = Path(os.environ.get("XDG_CONFIG_HOME", home / ".config"))
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
     result = []
     for agent in agents:
         if agent == "hermes":
-            for root in hermes_roots(require_exists=False):
+            try:
+                roots = list(hermes_roots(require_exists=False))
+            except (OSError, ValueError, TypeError) as exc:
+                result.append(("hermes", host_selection_path(), {
+                    "diagnosis": f"Hermes profile selection unavailable ({type(exc).__name__})"}))
+                continue
+            for root in roots:
                 path = root / "config.yaml"
                 try:
                     doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
                     cfg = doc.get("mcp_servers", {}).get("agent-enhancements", {})
-                    plugins = doc.get("plugins", {})
-                    if ("agent-enhancements" not in plugins.get("enabled", [])
-                            or "agent-enhancements" in plugins.get("disabled", [])
+                    plugins = doc.get("plugins") or {}
+                    if ("agent-enhancements" not in (plugins.get("enabled") or [])
+                            or "agent-enhancements" in (plugins.get("disabled") or [])
                             or not (root / "plugins/agent-enhancements/__init__.py").is_file()):
                         raise ValueError("Hermes lifecycle plugin is not active")
-                except (OSError, ValueError, AttributeError, yaml.YAMLError) as exc:
+                except (OSError, ValueError, AttributeError, TypeError, yaml.YAMLError) as exc:
                     cfg = {"diagnosis": f"Hermes configuration unavailable ({type(exc).__name__})"}
                 name = root.name if root.parent == hermes_base() / "profiles" else "default"
                 result.append((f"hermes/{name}", path, cfg))
@@ -90,7 +96,7 @@ def targets(agents: list[str]) -> list[tuple[str, Path, dict]]:
             path = Path(custom) / ".claude.json" if custom else home / ".claude.json"
             key = "mcpServers"
         elif agent == "codex":
-            path = Path(os.environ.get("CODEX_HOME", home / ".codex")) / "config.toml"
+            path = Path(os.environ.get("CODEX_HOME") or home / ".codex") / "config.toml"
             key = "mcp_servers"
         else:
             root = xdg / "opencode"
@@ -225,8 +231,16 @@ def main() -> int:
     parser.add_argument("--agents", help="comma-separated native agents; saved selection by default")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    saved = None
+    if not args.agents:
+        try:
+            saved = read_json(host_selection_path()).get("agents")
+        except (OSError, ValueError, AttributeError, TypeError):
+            parser.error("saved host selection is unreadable; pass --agents")
+        if saved is not None and not isinstance(saved, list):
+            parser.error("saved host selection is invalid; pass --agents")
     selected = (args.agents.split(",") if args.agents else
-                read_json(host_selection_path()).get("agents") or
+                saved or
                 [agent for agent, command in COMMANDS.items() if shutil.which(command)])
     if not selected or any(agent not in COMMANDS for agent in selected):
         parser.error("select at least one installed supported native agent")

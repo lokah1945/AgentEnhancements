@@ -19,12 +19,16 @@ log_info()  { echo -e "\033[0;34m[dispatch]\033[0m $1"; }
 # Priority order for overlapping clean-code skills (lower number = higher priority)
 # Per Karpathy SKILL.md: "Ponytail, Superpowers, and ECC clean-code membahas domain yang beririsan.
 # Ikuti aturan prioritas proyek; gunakan satu suara, bukan replikasi prinsip yang sama di banyak tempat."
-declare -A SKILL_PRIORITY=(
-    [karpathy-skills]=10   # General coding principles (highest for coding tasks)
-    [superpowers]=20       # Workflow discipline
-    [ecc]=30               # Agent config generation
-    [ponytail]=40          # Linting/code quality
-)
+# (a case function, not `declare -A`: macOS ships bash 3.2 without it)
+skill_priority_value() {
+    case "$1" in
+        karpathy-skills) echo 10 ;;   # General coding principles (highest for coding tasks)
+        superpowers)     echo 20 ;;   # Workflow discipline
+        ecc)             echo 30 ;;   # Agent config generation
+        ponytail)        echo 40 ;;   # Linting/code quality
+        *)               echo 999 ;;
+    esac
+}
 
 # Check if a skill is in the clean-code priority group
 is_clean_code_skill() {
@@ -37,7 +41,7 @@ is_clean_code_skill() {
 # Get priority for a skill (lower = higher priority)
 get_skill_priority() {
     local skill="$1"
-    echo "${SKILL_PRIORITY[$skill]:-999}"
+    skill_priority_value "$skill"
 }
 
 # Classify intent by keyword heuristics (see docs/ROUTER_POLICY.md)
@@ -100,14 +104,19 @@ classify_all() {
     if echo "$lc" | grep -qE '(visionos|webxr|spatial computing|vision pro)'; then matches+=("spatial-computing"); fi
 
     # Deduplicate matches
-    printf '%s\n' "${matches[@]}" | sort -u
+    # ${arr[@]+...} keeps an empty array safe under `set -u` on bash < 4.4
+    printf '%s\n' ${matches[@]+"${matches[@]}"} | sort -u
 }
 
 # Resolve to single best skill using priority rules
 resolve_skill() {
     local prompt="$1"
     local matches
-    mapfile -t matches < <(classify_all "$prompt")
+    matches=()
+    local line
+    while IFS= read -r line; do
+        matches+=("$line")
+    done < <(classify_all "$prompt")
 
     # Handle bash mapfile quirk: empty output may produce one empty element
     if [ ${#matches[@]} -eq 0 ] || { [ ${#matches[@]} -eq 1 ] && [ -z "${matches[0]}" ]; }; then
@@ -123,21 +132,21 @@ resolve_skill() {
 
     # Multiple matches - apply priority rules
     # Orchestrator tier always wins (bmad-method, gsd, rea)
-    for m in "${matches[@]}"; do
+    for m in ${matches[@]+"${matches[@]}"}; do
         case "$m" in
             bmad-method|gsd|rea) echo "$m"; return ;;
         esac
     done
 
     # Anthropic technical skills win over plugin tier
-    for m in "${matches[@]}"; do
+    for m in ${matches[@]+"${matches[@]}"}; do
         case "$m" in
             mcp-builder|skill-creator|webapp-testing|claude-api) echo "$m"; return ;;
         esac
     done
 
     # Document format skills win
-    for m in "${matches[@]}"; do
+    for m in ${matches[@]+"${matches[@]}"}; do
         case "$m" in
             docx|pdf|pptx|xlsx) echo "$m"; return ;;
         esac
@@ -145,7 +154,7 @@ resolve_skill() {
 
     # Clean-code skills: apply priority
     local clean_code_matches=()
-    for m in "${matches[@]}"; do
+    for m in ${matches[@]+"${matches[@]}"}; do
         if is_clean_code_skill "$m"; then
             clean_code_matches+=("$m")
         fi
@@ -155,7 +164,7 @@ resolve_skill() {
         # Select highest priority (lowest number)
         local best="${clean_code_matches[0]}"
         local best_prio=$(get_skill_priority "$best")
-        for m in "${clean_code_matches[@]}"; do
+        for m in ${clean_code_matches[@]+"${clean_code_matches[@]}"}; do
             local prio=$(get_skill_priority "$m")
             if [ "$prio" -lt "$best_prio" ]; then
                 best="$m"
@@ -209,8 +218,11 @@ fi
 
 # Explicit override: "[skill:slug]" prefix skips heuristics
 skill=""
-if echo "$prompt" | grep -qE '^\[skill:[a-z0-9-]+\]'; then
-    skill=$(echo "$prompt" | sed -E 's/^\[skill:([a-z0-9-]+)\].*/\1/')
+# Anchored at the start of the whole prompt (no per-line grep/sed), so a
+# multi-line prompt never yields a multi-line slug.
+skill_override_re='^\[skill:([a-z0-9-]+)\]'
+if [[ $prompt =~ $skill_override_re ]]; then
+    skill="${BASH_REMATCH[1]}"
 fi
 if [ -z "$skill" ]; then
     skill=$(classify "$prompt")

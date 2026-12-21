@@ -207,7 +207,8 @@ def main():
         key = sys.argv[2]
         value = sys.argv[3]
         mem_type = sys.argv[4] if len(sys.argv) > 4 else "session_context"
-        project = sys.argv[5] if len(sys.argv) > 5 else None
+        # An empty project placeholder ("") means "default project", not project ''.
+        project = (sys.argv[5] if len(sys.argv) > 5 else None) or None
         ttl = _int_arg(
             sys.argv[6],
             "Usage: memory-hook.py save <key> <value> [type] [project] [ttl_days]\n"
@@ -223,9 +224,9 @@ def main():
             sys.exit(1)
         key = sys.argv[2]
         mem_type = sys.argv[3] if len(sys.argv) > 3 else "session_context"
-        project = sys.argv[4] if len(sys.argv) > 4 else None
+        project = (sys.argv[4] if len(sys.argv) > 4 else None) or None
         value = load_memory(key, mem_type, project)
-        if value:
+        if value is not None:
             print(value)
         else:
             print(f"Memory not found: {key}", file=sys.stderr)
@@ -233,7 +234,7 @@ def main():
 
     elif command == "list":
         mem_type = sys.argv[2] if len(sys.argv) > 2 else None
-        project = sys.argv[3] if len(sys.argv) > 3 else None
+        project = (sys.argv[3] if len(sys.argv) > 3 else None) or None
         limit = _int_arg(
             sys.argv[4],
             "Usage: memory-hook.py list [type] [project] [limit]\n"
@@ -250,7 +251,7 @@ def main():
             sys.exit(1)
         key = sys.argv[2]
         mem_type = sys.argv[3] if len(sys.argv) > 3 else "session_context"
-        project = sys.argv[4] if len(sys.argv) > 4 else None
+        project = (sys.argv[4] if len(sys.argv) > 4 else None) or None
         if delete_memory(key, mem_type, project):
             print(f"Deleted: {key}")
         else:

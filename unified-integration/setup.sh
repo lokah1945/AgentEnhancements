@@ -39,12 +39,27 @@ fi
 
 # Enable recursive globbing (needed for prompt discovery) and make
 # non-matching globs expand to nothing instead of the literal pattern.
-shopt -s globstar nullglob
+# globstar needs bash >= 4.0; older bash (macOS /bin/bash 3.2) lacks it and
+# must not abort setup under `set -e` (there `**` degrades to `*`).
+shopt -s nullglob
+AE_HAVE_GLOBSTAR=1
+shopt -s globstar 2>/dev/null || AE_HAVE_GLOBSTAR=0
 
 # Allow BASE_DIR to be overridden via environment variable.
 # Default: the repository root that contains this script (works from any
 # checkout location, not only /root/agent-enhancements).
-SCRIPT_SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Resolve symlinks to this script (portable loop: BSD readlink has no -f).
+_ae_src="${BASH_SOURCE[0]}"
+while [ -L "$_ae_src" ]; do
+    _ae_dir="$(cd -P "$(dirname "$_ae_src")" && pwd)"
+    _ae_src="$(readlink "$_ae_src")"
+    case "$_ae_src" in
+        /*) ;;
+        *) _ae_src="$_ae_dir/$_ae_src" ;;
+    esac
+done
+SCRIPT_SOURCE_DIR="$(cd "$(dirname "$_ae_src")" && pwd)"
+unset _ae_src _ae_dir
 BASE_DIR="${AGENT_ENHANCEMENTS_BASE_DIR:-$(cd "$SCRIPT_SOURCE_DIR/.." && pwd)}"
 UNIFIED_DIR="$BASE_DIR/unified-integration"
 mkdir -p "$UNIFIED_DIR/config"
@@ -60,6 +75,9 @@ log_info() { echo -e "${BLUE}[INFO]${NC} $1"; }
 log_success() { echo -e "${GREEN}[SUCCESS]${NC} $1"; }
 log_warn() { echo -e "${YELLOW}[WARN]${NC} $1"; }
 log_error() { echo -e "${RED}[ERROR]${NC} $1"; }
+if [ "$AE_HAVE_GLOBSTAR" = 0 ]; then
+    log_warn "bash ${BASH_VERSION:-?} lacks globstar (needs >= 4.0); nested system-prompt discovery is reduced. For full coverage install a newer bash (e.g. brew install bash)."
+fi
 
 # Detect which agents are available
 detect_agents() {
@@ -127,12 +145,12 @@ detect_agents() {
     selected_agents="$(python3 "$UNIFIED_DIR/scripts/native-integration.py" --print-selection)"
     if [ -n "$selected_agents" ]; then
         local selected=() candidate
-        for candidate in "${AGENTS[@]}"; do
+        for candidate in ${AGENTS[@]+"${AGENTS[@]}"}; do
             case ",$selected_agents," in
                 *",$candidate,"*) selected+=("$candidate") ;;
             esac
         done
-        AGENTS=("${selected[@]}")
+        AGENTS=(${selected[@]+"${selected[@]}"})
         log_info "Using saved native-agent selection: $selected_agents"
     fi
 
@@ -170,7 +188,7 @@ setup_prompts() {
 
     PROMPTS_DIR="$BASE_DIR/system-prompts-and-models-of-ai-tools"
 
-    for agent in "${AGENTS[@]}"; do
+    for agent in ${AGENTS[@]+"${AGENTS[@]}"}; do
         case "$agent" in
             claude-code)
                 # Find Claude Code prompt in the actual directory structure
@@ -1255,7 +1273,7 @@ EOF
     chmod +x "$MEMORY_DIR/init-memory.sh"
 
     # Create agent-specific memory hook scripts using Python for safe SQL
-    for agent in "${AGENTS[@]}"; do
+    for agent in ${AGENTS[@]+"${AGENTS[@]}"}; do
         cat > "$MEMORY_DIR/hooks/${agent}-memory-hook.py" << 'PYEOF'
 #!/usr/bin/env python3
 """
@@ -1466,7 +1484,8 @@ def main():
         key = sys.argv[2]
         value = sys.argv[3]
         mem_type = sys.argv[4] if len(sys.argv) > 4 else "session_context"
-        project = sys.argv[5] if len(sys.argv) > 5 else None
+        # An empty project placeholder ("") means "default project", not project ''.
+        project = (sys.argv[5] if len(sys.argv) > 5 else None) or None
         ttl = _int_arg(
             sys.argv[6],
             "Usage: memory-hook.py save <key> <value> [type] [project] [ttl_days]\n"
@@ -1482,9 +1501,9 @@ def main():
             sys.exit(1)
         key = sys.argv[2]
         mem_type = sys.argv[3] if len(sys.argv) > 3 else "session_context"
-        project = sys.argv[4] if len(sys.argv) > 4 else None
+        project = (sys.argv[4] if len(sys.argv) > 4 else None) or None
         value = load_memory(key, mem_type, project)
-        if value:
+        if value is not None:
             print(value)
         else:
             print(f"Memory not found: {key}", file=sys.stderr)
@@ -1492,7 +1511,7 @@ def main():
 
     elif command == "list":
         mem_type = sys.argv[2] if len(sys.argv) > 2 else None
-        project = sys.argv[3] if len(sys.argv) > 3 else None
+        project = (sys.argv[3] if len(sys.argv) > 3 else None) or None
         limit = _int_arg(
             sys.argv[4],
             "Usage: memory-hook.py list [type] [project] [limit]\n"
@@ -1509,7 +1528,7 @@ def main():
             sys.exit(1)
         key = sys.argv[2]
         mem_type = sys.argv[3] if len(sys.argv) > 3 else "session_context"
-        project = sys.argv[4] if len(sys.argv) > 4 else None
+        project = (sys.argv[4] if len(sys.argv) > 4 else None) or None
         if delete_memory(key, mem_type, project):
             print(f"Deleted: {key}")
         else:
@@ -1658,7 +1677,18 @@ EOF
 #!/bin/bash
 # Universal context compression wrapper; consumes stdin exactly once.
 set -euo pipefail
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Resolve symlinks to this script (portable loop: BSD readlink has no -f).
+_ae_src="${BASH_SOURCE[0]}"
+while [ -L "$_ae_src" ]; do
+    _ae_dir="$(cd -P "$(dirname "$_ae_src")" && pwd)"
+    _ae_src="$(readlink "$_ae_src")"
+    case "$_ae_src" in
+        /*) ;;
+        *) _ae_src="$_ae_dir/$_ae_src" ;;
+    esac
+done
+SCRIPT_DIR="$(cd "$(dirname "$_ae_src")" && pwd)"
+unset _ae_src _ae_dir
 UNIFIED_DIR="$(dirname "$SCRIPT_DIR")"
 INPUT="${1:-/dev/stdin}"
 MODE="${2:-auto}"
@@ -1679,7 +1709,7 @@ EOF
 create_agent_configs() {
     log_info "Creating agent-specific configurations (preserving existing)..."
 
-    for agent in "${AGENTS[@]}"; do
+    for agent in ${AGENTS[@]+"${AGENTS[@]}"}; do
         case "$agent" in
             claude-code)
                 create_claude_code_config
@@ -1932,6 +1962,9 @@ create_opencode_config() {
 }
 
 create_cursor_config() {
+    # Shell-quote the install path so commands copied verbatim work under paths with spaces.
+    local q_unified
+    printf -v q_unified '%q' "$UNIFIED_DIR"
     # Cursor reads rules from ~/.cursor/rules/*.mdc (global rules) or
     # .cursor/rules/ per project. settings.json is Cursor's real settings
     # file and must not carry integration keys, so the legacy fictional
@@ -1949,45 +1982,69 @@ alwaysApply: false
 ## AgentEnhancements integration
 
 ### Skills catalog (3,000+ skills, on-demand)
-- Find skills for a task: python3 $UNIFIED_DIR/scripts/load-skills.py cursor "<task description>"
-- Read a skill: $UNIFIED_DIR/skills/by-category/<category>/<skill-name>/SKILL.md
-- Full index: $UNIFIED_DIR/skills/all-skills.json
+- Find skills for a task: python3 $q_unified/scripts/load-skills.py cursor "<task description>"
+- Read a skill: $q_unified/skills/by-category/<category>/<skill-name>/SKILL.md
+- Full index: $q_unified/skills/all-skills.json
 - Task-to-capability mapping (skills + plugins + MCP):
-  python3 $UNIFIED_DIR/scripts/registry.py map "<task description>"
+  python3 $q_unified/scripts/registry.py map "<task description>"
 - Native activation: curated set symlinked into ~/.agents/skills/ by
-  setup.sh; add more: bash $UNIFIED_DIR/scripts/link-skills.sh --set all
+  setup.sh; add more: bash $q_unified/scripts/link-skills.sh --set all
 
 ### Persistent memory (cross-session)
 Invoke memory explicitly:
-- python3 $UNIFIED_DIR/scripts/memory.py cursor save "<key>" "<value>"
-- python3 $UNIFIED_DIR/scripts/memory.py cursor load "<key>"
+- python3 $q_unified/scripts/memory.py cursor save "<key>" "<value>"
+- python3 $q_unified/scripts/memory.py cursor load "<key>"
 
 ### Context compression
-$UNIFIED_DIR/compression/compress.sh <input-file> <auto|code|logs|json|markdown|generic>
+$q_unified/compression/compress.sh <input-file> <auto|code|logs|json|markdown|generic>
 EOF
 
     # Remove fictional integration keys that older setup versions merged
     # into Cursor's real settings file (signature-checked).
     local settings_file="$HOME/.cursor/settings.json"
     if [ -f "$settings_file" ] && grep -q '"systemPrompt"' "$settings_file" 2>/dev/null; then
-        SETTINGS_FILE="$settings_file" python3 -c "
-import json, os
+        # Cursor's settings.json is JSONC: an unparsable file or one without the
+        # legacy signature is left untouched (never aborts setup, never rewritten
+        # blindly). A real cleanup keeps a backup and replaces the file atomically.
+        if SETTINGS_FILE="$settings_file" python3 -c "
+import json, os, shutil, sys, tempfile
 path = os.environ['SETTINGS_FILE']
-with open(path, 'r', encoding='utf-8') as f:
-    data = json.load(f)
+try:
+    with open(path, 'r', encoding='utf-8') as f:
+        data = json.load(f)
+except (ValueError, OSError):
+    sys.exit(3)
+prompt = data.get('systemPrompt') if isinstance(data, dict) else None
+if not (isinstance(prompt, str) and prompt.startswith('@') and prompt.endswith('cursor-system-prompt.txt')):
+    sys.exit(3)
+shutil.copy2(path, path + '.agentenhancements.bak')
 for key in ('systemPrompt', 'skills', 'memory', 'compression', 'hooks'):
     data.pop(key, None)
-with open(path, 'w', encoding='utf-8') as f:
-    json.dump(data, f, indent=2)
-    f.write('\n')
-"
-        log_info "Cleaned fictional integration keys from ~/.cursor/settings.json"
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.settings.', suffix='.tmp')
+try:
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=2)
+        f.write('\\n')
+    shutil.copymode(path, tmp)
+    os.replace(tmp, path)
+except BaseException:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+    raise
+"; then
+            log_info "Cleaned fictional integration keys from ~/.cursor/settings.json (backup: settings.json.agentenhancements.bak)"
+        else
+            log_warn "Left ~/.cursor/settings.json untouched (not plain JSON or no legacy AgentEnhancements keys)"
+        fi
     fi
 
     log_success "Cursor configuration merged (~/.cursor/rules/agent-enhancements.mdc)"
 }
 
 create_gemini_config() {
+    # Shell-quote the install path so commands copied verbatim work under paths with spaces.
+    local q_unified
+    printf -v q_unified '%q' "$UNIFIED_DIR"
     GEMINI_DIR="$HOME/.gemini"
     mkdir -p "$GEMINI_DIR"
 
@@ -1999,21 +2056,21 @@ create_gemini_config() {
 ## AgentEnhancements integration
 
 ### Skills catalog (3,000+ skills, on-demand)
-- Find skills for a task: python3 $UNIFIED_DIR/scripts/load-skills.py gemini-cli "<task description>"
-- Read a skill: $UNIFIED_DIR/skills/by-category/<category>/<skill-name>/SKILL.md
-- Full index: $UNIFIED_DIR/skills/all-skills.json
+- Find skills for a task: python3 $q_unified/scripts/load-skills.py gemini-cli "<task description>"
+- Read a skill: $q_unified/skills/by-category/<category>/<skill-name>/SKILL.md
+- Full index: $q_unified/skills/all-skills.json
 - Task-to-capability mapping (skills + plugins + MCP):
-  python3 $UNIFIED_DIR/scripts/registry.py map "<task description>"
+  python3 $q_unified/scripts/registry.py map "<task description>"
 - Native activation: curated set symlinked into ~/.agents/skills/ by
-  setup.sh; add more: bash $UNIFIED_DIR/scripts/link-skills.sh --set all
+  setup.sh; add more: bash $q_unified/scripts/link-skills.sh --set all
 
 ### Persistent memory (cross-session)
 Invoke memory explicitly:
-- python3 $UNIFIED_DIR/scripts/memory.py gemini-cli save "<key>" "<value>"
-- python3 $UNIFIED_DIR/scripts/memory.py gemini-cli load "<key>"
+- python3 $q_unified/scripts/memory.py gemini-cli save "<key>" "<value>"
+- python3 $q_unified/scripts/memory.py gemini-cli load "<key>"
 
 ### Context compression
-$UNIFIED_DIR/compression/compress.sh <input-file> <auto|code|logs|json|markdown|generic>
+$q_unified/compression/compress.sh <input-file> <auto|code|logs|json|markdown|generic>
 EOF
     merge_agents_md "$GEMINI_DIR/GEMINI.md" "$AGENTS_SECTION_FILE"
     rm -f "$AGENTS_SECTION_FILE"
@@ -2044,6 +2101,9 @@ hooks:
 }
 
 create_windsurf_config() {
+    # Shell-quote the install path so commands copied verbatim work under paths with spaces.
+    local q_unified
+    printf -v q_unified '%q' "$UNIFIED_DIR"
     # Windsurf reads global rules from ~/.codeium/windsurf/rules/.
     # The legacy ~/.windsurf/config.yaml was never read by Windsurf and is
     # cleaned up below (signature-checked).
@@ -2055,21 +2115,21 @@ create_windsurf_config() {
 ## AgentEnhancements integration
 
 ### Skills catalog (3,000+ skills, on-demand)
-- Find skills for a task: python3 $UNIFIED_DIR/scripts/load-skills.py windsurf "<task description>"
-- Read a skill: $UNIFIED_DIR/skills/by-category/<category>/<skill-name>/SKILL.md
-- Full index: $UNIFIED_DIR/skills/all-skills.json
+- Find skills for a task: python3 $q_unified/scripts/load-skills.py windsurf "<task description>"
+- Read a skill: $q_unified/skills/by-category/<category>/<skill-name>/SKILL.md
+- Full index: $q_unified/skills/all-skills.json
 - Task-to-capability mapping (skills + plugins + MCP):
-  python3 $UNIFIED_DIR/scripts/registry.py map "<task description>"
+  python3 $q_unified/scripts/registry.py map "<task description>"
 - Native activation: curated set symlinked into ~/.agents/skills/ by
-  setup.sh; add more: bash $UNIFIED_DIR/scripts/link-skills.sh --set all
+  setup.sh; add more: bash $q_unified/scripts/link-skills.sh --set all
 
 ### Persistent memory (cross-session)
 Invoke memory explicitly:
-- python3 $UNIFIED_DIR/scripts/memory.py windsurf save "<key>" "<value>"
-- python3 $UNIFIED_DIR/scripts/memory.py windsurf load "<key>"
+- python3 $q_unified/scripts/memory.py windsurf save "<key>" "<value>"
+- python3 $q_unified/scripts/memory.py windsurf load "<key>"
 
 ### Context compression
-$UNIFIED_DIR/compression/compress.sh <input-file> <auto|code|logs|json|markdown|generic>
+$q_unified/compression/compress.sh <input-file> <auto|code|logs|json|markdown|generic>
 EOF
     merge_agents_md "$WINDSURF_RULES_DIR/agent-enhancements.md" "$AGENTS_SECTION_FILE"
     rm -f "$AGENTS_SECTION_FILE"
@@ -2147,14 +2207,37 @@ fi
 
 # Resolve installation paths from this script's location; environment
 # variables take precedence.
-UNIFIED_DIR="${AGENT_ENHANCEMENTS_UNIFIED_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+# The link /usr/local/bin/agent-enhanced -> launch-agent.sh must resolve to the
+# real script directory (portable loop: BSD readlink has no -f).
+_ae_src="${BASH_SOURCE[0]}"
+while [ -L "$_ae_src" ]; do
+    _ae_dir="$(cd -P "$(dirname "$_ae_src")" && pwd)"
+    _ae_src="$(readlink "$_ae_src")"
+    case "$_ae_src" in
+        /*) ;;
+        *) _ae_src="$_ae_dir/$_ae_src" ;;
+    esac
+done
+UNIFIED_DIR="${AGENT_ENHANCEMENTS_UNIFIED_DIR:-$(cd "$(dirname "$_ae_src")" && pwd)}"
+unset _ae_src _ae_dir
 BASE_DIR="${AGENT_ENHANCEMENTS_BASE_DIR:-$(dirname "$UNIFIED_DIR")}"
 # Get isolated AE state environment from project_paths.py.
 # Fail if project_paths.py reports an invalid state directory (relative, symlinked, etc.).
-state_env="$(python3 "$UNIFIED_DIR/scripts/project_paths.py" shell 2>&1)" || {
+# stdout (the export lines) and stderr (errors/warnings) are kept apart: only
+# stdout of a successful run is ever eval'd.
+state_err_file="$(mktemp "${TMPDIR:-/tmp}/ae-launch-paths.XXXXXX" 2>/dev/null)" || state_err_file=/dev/null
+state_env=""
+if state_env="$(python3 "$UNIFIED_DIR/scripts/project_paths.py" shell 2>"$state_err_file")"; then
+    if [ -s "$state_err_file" ]; then cat "$state_err_file" >&2; fi
+    [ "$state_err_file" = /dev/null ] || rm -f "$state_err_file"
+    eval "$state_env"
+else
+    state_err="$(cat "$state_err_file" 2>/dev/null || true)"
+    [ "$state_err_file" = /dev/null ] || rm -f "$state_err_file"
+    state_env=""
     # Check if the error is about invalid state directory
-    if echo "$state_env" | grep -q -E "(must be absolute|symlinked AE state directory|AE installation requires)"; then
-        echo "Error: AE state environment unavailable - $state_env" >&2
+    if echo "$state_err" | grep -q -E "(must be absolute|symlinked AE state directory|AE installation requires)"; then
+        echo "Error: AE state environment unavailable - $state_err" >&2
         exit 1
     fi
     # Other errors (e.g., missing project_paths.py) fall back to minimal local env
@@ -2180,10 +2263,6 @@ state_env="$(python3 "$UNIFIED_DIR/scripts/project_paths.py" shell 2>&1)" || {
     export TMPDIR="${TMPDIR:-$BASE_DIR/.agentenhancements/cache/tmp}"
     export TMP="${TMP:-$BASE_DIR/.agentenhancements/cache/tmp}"
     export TEMP="${TEMP:-$BASE_DIR/.agentenhancements/cache/tmp}"
-}
-# Use project_paths.py output if available (it sets AGENT_MEMORY_ROOT correctly)
-if [ -n "$state_env" ] && ! echo "$state_env" | grep -q "^Error:"; then
-    eval "$state_env"
 fi
 
 # Validate agent by checking if binary exists in PATH (dynamic detection).
@@ -2226,7 +2305,8 @@ fi
 
 # Initialize memory
 if [ -x "$UNIFIED_DIR/memory/init-memory.sh" ]; then
-    "$UNIFIED_DIR/memory/init-memory.sh"
+    # Status lines go to stderr so JSON/piped agent output stays clean.
+    "$UNIFIED_DIR/memory/init-memory.sh" >&2
 else
     echo "Warning: memory initializer not found at $UNIFIED_DIR/memory/init-memory.sh" >&2
 fi
@@ -2747,11 +2827,15 @@ def get_headroom_bin() -> Optional[str]:
     for bin_path in [HEADROOM_BIN, FALLBACK_BIN]:
         if not bin_path:
             continue
-        if os.path.isfile(bin_path) and os.access(bin_path, os.X_OK):
-            return str(Path(bin_path).resolve())
-        executable = shutil.which(bin_path)
-        if executable:
-            return executable
+        if os.sep not in bin_path and not (os.altsep and os.altsep in bin_path):
+            # A bare name is looked up on PATH only, never in the cwd.
+            executable = shutil.which(bin_path)
+            if executable:
+                return executable
+            continue
+        candidate = os.path.expanduser(bin_path)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return str(Path(candidate).resolve())
     return None
 
 def compress_content(content: str, mode: str = "auto", agent: str = "claude-code") -> str:

@@ -10,14 +10,37 @@ fi
 
 # Resolve installation paths from this script's location; environment
 # variables take precedence.
-UNIFIED_DIR="${AGENT_ENHANCEMENTS_UNIFIED_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+# The link /usr/local/bin/agent-enhanced -> launch-agent.sh must resolve to the
+# real script directory (portable loop: BSD readlink has no -f).
+_ae_src="${BASH_SOURCE[0]}"
+while [ -L "$_ae_src" ]; do
+    _ae_dir="$(cd -P "$(dirname "$_ae_src")" && pwd)"
+    _ae_src="$(readlink "$_ae_src")"
+    case "$_ae_src" in
+        /*) ;;
+        *) _ae_src="$_ae_dir/$_ae_src" ;;
+    esac
+done
+UNIFIED_DIR="${AGENT_ENHANCEMENTS_UNIFIED_DIR:-$(cd "$(dirname "$_ae_src")" && pwd)}"
+unset _ae_src _ae_dir
 BASE_DIR="${AGENT_ENHANCEMENTS_BASE_DIR:-$(dirname "$UNIFIED_DIR")}"
 # Get isolated AE state environment from project_paths.py.
 # Fail if project_paths.py reports an invalid state directory (relative, symlinked, etc.).
-state_env="$(python3 "$UNIFIED_DIR/scripts/project_paths.py" shell 2>&1)" || {
+# stdout (the export lines) and stderr (errors/warnings) are kept apart: only
+# stdout of a successful run is ever eval'd.
+state_err_file="$(mktemp "${TMPDIR:-/tmp}/ae-launch-paths.XXXXXX" 2>/dev/null)" || state_err_file=/dev/null
+state_env=""
+if state_env="$(python3 "$UNIFIED_DIR/scripts/project_paths.py" shell 2>"$state_err_file")"; then
+    if [ -s "$state_err_file" ]; then cat "$state_err_file" >&2; fi
+    [ "$state_err_file" = /dev/null ] || rm -f "$state_err_file"
+    eval "$state_env"
+else
+    state_err="$(cat "$state_err_file" 2>/dev/null || true)"
+    [ "$state_err_file" = /dev/null ] || rm -f "$state_err_file"
+    state_env=""
     # Check if the error is about invalid state directory
-    if echo "$state_env" | grep -q -E "(must be absolute|symlinked AE state directory|AE installation requires)"; then
-        echo "Error: AE state environment unavailable - $state_env" >&2
+    if echo "$state_err" | grep -q -E "(must be absolute|symlinked AE state directory|AE installation requires)"; then
+        echo "Error: AE state environment unavailable - $state_err" >&2
         exit 1
     fi
     # Other errors (e.g., missing project_paths.py) fall back to minimal local env
@@ -43,10 +66,6 @@ state_env="$(python3 "$UNIFIED_DIR/scripts/project_paths.py" shell 2>&1)" || {
     export TMPDIR="${TMPDIR:-$BASE_DIR/.agentenhancements/cache/tmp}"
     export TMP="${TMP:-$BASE_DIR/.agentenhancements/cache/tmp}"
     export TEMP="${TEMP:-$BASE_DIR/.agentenhancements/cache/tmp}"
-}
-# Use project_paths.py output if available (it sets AGENT_MEMORY_ROOT correctly)
-if [ -n "$state_env" ] && ! echo "$state_env" | grep -q "^Error:"; then
-    eval "$state_env"
 fi
 
 # Validate agent by checking if binary exists in PATH (dynamic detection).
@@ -89,7 +108,8 @@ fi
 
 # Initialize memory
 if [ -x "$UNIFIED_DIR/memory/init-memory.sh" ]; then
-    "$UNIFIED_DIR/memory/init-memory.sh"
+    # Status lines go to stderr so JSON/piped agent output stays clean.
+    "$UNIFIED_DIR/memory/init-memory.sh" >&2
 else
     echo "Warning: memory initializer not found at $UNIFIED_DIR/memory/init-memory.sh" >&2
 fi

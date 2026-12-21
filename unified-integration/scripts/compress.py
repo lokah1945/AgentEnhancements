@@ -32,11 +32,15 @@ def get_headroom_bin() -> Optional[str]:
     for bin_path in [HEADROOM_BIN, FALLBACK_BIN]:
         if not bin_path:
             continue
-        if os.path.isfile(bin_path) and os.access(bin_path, os.X_OK):
-            return str(Path(bin_path).resolve())
-        executable = shutil.which(bin_path)
-        if executable:
-            return executable
+        if os.sep not in bin_path and not (os.altsep and os.altsep in bin_path):
+            # A bare name is looked up on PATH only, never in the cwd.
+            executable = shutil.which(bin_path)
+            if executable:
+                return executable
+            continue
+        candidate = os.path.expanduser(bin_path)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return str(Path(candidate).resolve())
     return None
 
 def compress_content(content: str, mode: str = "auto", agent: str = "claude-code") -> str:

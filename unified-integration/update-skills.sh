@@ -6,7 +6,18 @@ set -euo pipefail
 
 # Allow BASE_DIR to be overridden via environment variable.
 # Default: the repository root that contains this script.
-SCRIPT_SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Resolve symlinks to this script (portable loop: BSD readlink has no -f).
+_ae_src="${BASH_SOURCE[0]}"
+while [ -L "$_ae_src" ]; do
+    _ae_dir="$(cd -P "$(dirname "$_ae_src")" && pwd)"
+    _ae_src="$(readlink "$_ae_src")"
+    case "$_ae_src" in
+        /*) ;;
+        *) _ae_src="$_ae_dir/$_ae_src" ;;
+    esac
+done
+SCRIPT_SOURCE_DIR="$(cd "$(dirname "$_ae_src")" && pwd)"
+unset _ae_src _ae_dir
 BASE_DIR="${AGENT_ENHANCEMENTS_BASE_DIR:-$(cd "$SCRIPT_SOURCE_DIR/.." && pwd)}"
 UNIFIED_DIR="$BASE_DIR/unified-integration"
 

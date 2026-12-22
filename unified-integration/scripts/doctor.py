@@ -206,12 +206,75 @@ def preflight_report() -> dict:
         return {"diagnosis": f"preflight status unavailable ({type(exc).__name__})"}
 
 
+AGENT_BROWSER_FIX = ("npm --prefix mcp-servers/agent_browser ci && "
+                     "npm --prefix mcp-servers/agent_browser run install-browsers")
+
+
+def agent_browser_report(root: Path, api_file: Path, state: Path) -> dict:
+    """Advisory: can the enabled agent-browser backend launch Chromium?
+
+    Two observed/latent failures: the browser revision the installed
+    Playwright needs is absent ("Executable doesn't exist"), and
+    node_modules lags the lockfile, so the next `npm ci` silently needs a
+    browser revision that was never installed.
+    """
+    try:
+        enabled = read_json(api_file).get("mcp", {}).get("agent-browser-mcp", {}).get("enabled")
+    except (OSError, ValueError, AttributeError):
+        enabled = None
+    if enabled is not True:
+        return {"enabled": False}
+    package = root / "mcp-servers/agent_browser"
+    core = package / "node_modules/playwright-core"
+    try:
+        locked = read_json(package / "package-lock.json")["packages"][
+            "node_modules/playwright-core"]["version"]
+        installed = read_json(core / "package.json")["version"]
+        revisions = {item["name"]: item["revision"]
+                     for item in read_json(core / "browsers.json")["browsers"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"enabled": True, "ready": False, "fix": AGENT_BROWSER_FIX,
+                "diagnosis": "agent_browser Node dependencies are not installed"}
+    if installed != locked:
+        return {"enabled": True, "ready": False, "fix": AGENT_BROWSER_FIX,
+                "diagnosis": f"installed Playwright {installed} differs from locked {locked}"}
+    browsers = state / "cache/playwright"
+    missing = [name for name in (f"chromium-{revisions.get('chromium')}",
+                                 f"chromium_headless_shell-{revisions.get('chromium-headless-shell')}")
+               if not (browsers / name).is_dir()]
+    if missing:
+        return {"enabled": True, "ready": False, "fix": AGENT_BROWSER_FIX,
+                "diagnosis": "missing browser build " + ", ".join(missing) + f" in {browsers}"}
+    return {"enabled": True, "ready": True, "playwright": installed}
+
+
+def _agent_browser() -> dict:
+    root = UI.parent
+    api = Path(os.environ.get("AGENT_ENHANCEMENTS_API_FILE") or root / "ui.api.json")
+    state = Path(os.environ.get("AGENT_ENHANCEMENTS_STATE_DIR") or root / ".agentenhancements")
+    try:
+        return agent_browser_report(root, api.expanduser(), state.expanduser())
+    except Exception as exc:  # noqa: BLE001 - advisory by contract
+        return {"enabled": None, "diagnosis": f"agent_browser status unavailable ({type(exc).__name__})"}
+
+
+def _config_problem() -> str | None:
+    """Secret-free reason ui.api.json is rejected, or None (advisory)."""
+    try:
+        from api_config import config_problem
+        return config_problem()
+    except Exception as exc:  # noqa: BLE001 - advisory by contract
+        return f"configuration status unavailable ({type(exc).__name__})"
+
+
 def summarize(rows: list[dict]) -> dict:
     """A failed or missing target must never disappear from release evidence."""
     return {"targets": len(rows), "passed": sum(bool(row["passed"]) for row in rows),
             "failed": sum(not row["passed"] for row in rows), "results": rows,
             "model_auth": "not tested by doctor; use native CLI smoke tests",
-            "adaptive_preflight": preflight_report()}
+            "adaptive_preflight": preflight_report(),
+            "agent_browser": _agent_browser(),
+            "configuration": _config_problem()}
 
 
 async def inspect(agents: list[str]) -> dict:
@@ -262,6 +325,14 @@ def main() -> int:
             note = (note + "; " + state).strip("; ")
         suffix = f" ({note})" if note else ""
         print(f"Adaptive preflight: mode {mode}{suffix} [advisory]")
+        if report.get("configuration"):
+            print(f"Config: INVALID ui.api.json ({report['configuration']}); cloud keys, "
+                  "external MCP servers and preflight are off until fixed")
+        browser = report.get("agent_browser", {})
+        if browser.get("enabled") is not False:
+            state = "ready" if browser.get("ready") else (
+                f"NOT READY: {browser.get('diagnosis', '?')}; fix: {browser.get('fix', '-')}")
+            print(f"Agent browser: {state} [advisory]")
     return 0 if report["targets"] and not report["failed"] else 1
 
 

@@ -200,22 +200,38 @@ async function getHTML(args, context) {
 }
 
 /**
- * Get page text content
+ * Rendered text of the page, or of one element chosen by selector or xpath.
  */
 async function getText(args, context) {
-  const { sessionId } = args;
+  const { sessionId, selector, xpath } = args;
 
   const router = getCDPRouter();
   const cdp = await router.getPageCDP(sessionId, 'default');
 
-  const result = await cdp.send('Runtime.evaluate', {
-    expression: 'document.body.innerText',
-    returnByValue: true
-  });
+  let result;
+  if (selector || xpath) {
+    const { objectId } = await findElement(cdp, selector, xpath);
+    result = await cdp.send('Runtime.callFunctionOn', {
+      objectId,
+      functionDeclaration: 'function() { return typeof this.innerText === "string" ? this.innerText : this.textContent; }',
+      returnByValue: true
+    });
+  } else {
+    // A document without <body> (XML, about:blank mid-load) has no innerText.
+    result = await cdp.send('Runtime.evaluate', {
+      expression: 'document.body ? document.body.innerText : ' +
+        '(document.documentElement ? document.documentElement.textContent : "")',
+      returnByValue: true
+    });
+  }
+  if (result.exceptionDetails) {
+    const detail = result.exceptionDetails.exception && result.exceptionDetails.exception.description;
+    throw new Error(`get_text failed: ${detail || result.exceptionDetails.text}`);
+  }
 
   return {
     success: true,
-    text: result.result?.value
+    text: result.result?.value ?? ''
   };
 }
 

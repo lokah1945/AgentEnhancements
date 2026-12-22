@@ -52,10 +52,42 @@ use a sandbox/approval bypass to solve this.
 **OpenCode plugin list is initially empty**
 Plugins initialize asynchronously. Wait for the location to finish warming and
 verify `agentenhancements` has `state.status: active` through `/api/plugin`.
-The adapter targets OpenCode 2 (verified with 2.2.5 and 2.3.0). With an older
-`opencode` on `PATH`, setup warns and skips the OpenCode integration before
-changing any OpenCode file, then continues with the other hosts. Upgrade the
-CLI and re-run setup.
+The adapter targets OpenCode 2 (verified with 2.2.5, 2.3.0 and 2.4.1). With an
+older `opencode` on `PATH`, setup warns and skips the OpenCode integration
+before changing any OpenCode file, then continues with the other hosts.
+Upgrade the CLI and re-run setup.
+
+**OpenCode: `Unknown tool 'agent_enhancements_<tool>'` inside `execute`**
+The managed gateway is `codemode: false`, so its tools are direct tool calls
+named `agent-enhancements_<tool>` and are absent from `execute`'s `tools`
+object. The OpenCode plugin states this boundary in every request that
+offers `execute`; a model that still writes
+`tools.agent_enhancements_task_router_dispatch(...)` should call the direct
+tool instead. Opt the server into Code Mode only deliberately
+(`"codemode": true`); OpenCode 2.4 then lists a partial catalog and finds the
+rest with `search(...)`.
+
+**agent-browser: `Executable doesn't exist` or `Chromium ... is not installed`**
+Each Playwright version needs its own Chromium build. After a fresh checkout
+or any Playwright upgrade (including Dependabot lockfile bumps) run, from the
+checkout:
+
+```bash
+npm --prefix mcp-servers/agent_browser ci
+npm --prefix mcp-servers/agent_browser run install-browsers
+```
+
+The browsers go to `.agentenhancements/cache/playwright`, the directory the
+gateway gives the backend. `doctor.py` reports `Agent browser: NOT READY`
+when the installed Playwright differs from the lockfile or its build is
+missing.
+
+**agent-browser: `waitUntil: networkIdle` times out**
+Pages that poll or keep a connection open never reach `networkIdle`; use
+`domContentLoaded` or `load`. Selectors are standard CSS
+(`document.querySelector`): Playwright's `:has-text()` and jQuery's
+`:contains()` are invalid, so match text with `xpath`, for example
+`//button[contains(normalize-space(.), 'Save')]`.
 
 **A selected agent is missing or a Hermes profile is not configured**
 Check the saved `host-selection.json` described in

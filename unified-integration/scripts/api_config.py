@@ -300,6 +300,51 @@ def read_config() -> tuple[dict, str | None]:
         }, "config_unavailable_or_invalid"
 
 
+#: Every message validation raises is a fixed string with no source text,
+#: so it can be shown to the user (tests keep this set complete).
+SAFE_CONFIG_REASONS = frozenset({
+    "MCP environment must contain reference names",
+    "MCP environment references an undeclared credential",
+    "api_keys must be an object",
+    "configuration is not a regular file within the size limit",
+    "configuration may not be a symlink",
+    "configuration must be an object",
+    "configuration too large",
+    "connection values must be strings",
+    "duplicate configuration field",
+    "invalid MCP entry",
+    "invalid MCP list",
+    "mcp must be an object",
+    "preflight must be an object",
+    "too many keys for one reference",
+    "unsupported configuration version",
+    "version 1 credential values must be strings",
+    "version 2 credential values must be string arrays",
+})
+
+
+def config_problem() -> str | None:
+    """Why an existing ui.api.json is rejected, without revealing contents.
+
+    None when the file is valid or absent (not yet initialized). A rejected
+    file disables cloud keys, external MCP servers and preflight at once,
+    so health and doctor surface this instead of failing silently.
+    """
+    path = config_path()
+    if not path.exists() and not path.is_symlink():
+        return None
+    try:
+        document, _ = _load_raw(path)
+        validate_document(document)
+        return None
+    except json.JSONDecodeError as exc:
+        return f"invalid JSON at line {exc.lineno} column {exc.colno}"
+    except ValueError as exc:
+        return str(exc) if str(exc) in SAFE_CONFIG_REASONS else "invalid configuration"
+    except (OSError, TypeError, UnicodeError, RecursionError) as exc:
+        return f"unreadable configuration ({type(exc).__name__})"
+
+
 def keys(name: str, config: dict | None = None) -> list[str]:
     """All usable keys for one reference (normalized snapshot order)."""
     if config is None:

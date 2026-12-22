@@ -253,7 +253,53 @@ class DoctorTests(unittest.TestCase):
             {"agent": "hermes/restarted", "passed": False},
         ])
         self.assertEqual((report["targets"], report["passed"], report["failed"]), (3, 2, 1))
+        self.assertIn("configuration", report)
         self.assertEqual(report["results"][-1]["agent"], "hermes/restarted")
+
+    def test_agent_browser_report_catches_playwright_drift_and_missing_browser(self):
+        # Runtime failure seen in OpenCode: "Executable doesn't exist at
+        # .../chromium_headless_shell-1255"; later the lockfile moved to a
+        # newer Playwright while node_modules stayed old (latent repeat).
+        with patch.object(sys, "path", [str(UI_DIR / "scripts"), *sys.path]):
+            module = load_module("ae_doctor_browser_test", UI_DIR / "scripts/doctor.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            package = root / "mcp-servers/agent_browser"
+            core = package / "node_modules/playwright-core"
+            core.mkdir(parents=True)
+            api = root / "ui.api.json"
+            state = root / ".agentenhancements"
+
+            def write(locked, installed, enabled=True):
+                api.write_text(json.dumps({"mcp": {"agent-browser-mcp": {"enabled": enabled}}}))
+                (package / "package-lock.json").write_text(json.dumps({"packages": {
+                    "node_modules/playwright-core": {"version": locked}}}))
+                (core / "package.json").write_text(json.dumps({"version": installed}))
+                (core / "browsers.json").write_text(json.dumps({"browsers": [
+                    {"name": "chromium", "revision": "1255"},
+                    {"name": "chromium-headless-shell", "revision": "1255"}]}))
+
+            def report():
+                return module.agent_browser_report(root, api, state)
+
+            write("1.66.1", "1.66.1", enabled=False)
+            self.assertEqual(report(), {"enabled": False})
+            write("1.66.1", "1.65.1")
+            drift = report()
+            self.assertFalse(drift["ready"])
+            self.assertIn("1.65.1", drift["diagnosis"])
+            self.assertIn("1.66.1", drift["diagnosis"])
+            self.assertIn("run install-browsers", drift["fix"])
+            write("1.66.1", "1.66.1")
+            missing = report()
+            self.assertFalse(missing["ready"])
+            self.assertIn("chromium_headless_shell-1255", missing["diagnosis"])
+            for name in ("chromium-1255", "chromium_headless_shell-1255"):
+                (state / "cache/playwright" / name).mkdir(parents=True)
+            self.assertEqual(report(), {"enabled": True, "ready": True,
+                                        "playwright": "1.66.1"})
+            (core / "package.json").unlink()
+            self.assertFalse(report()["ready"])
 
     def test_malformed_gateway_entry_is_reported_as_a_failed_target(self):
         with patch.object(sys, "path", [str(UI_DIR / "scripts"), *sys.path]):

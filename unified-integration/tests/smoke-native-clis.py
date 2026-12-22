@@ -16,6 +16,7 @@ counts = {}
 tools_seen = {}
 tool_catalogs = {}
 health_outputs = {}
+code_mode_boundary = []
 exercise_tools = False
 api_config_path = None
 
@@ -189,6 +190,19 @@ class Mock(BaseHTTPRequestHandler):
                 declared.append(f"mcp__agent-enhancements__{deferred}")
         if declared:
             tools_seen.setdefault(self.path, set()).update(declared)
+        if self.path.endswith("/chat/completions"):
+            # OpenCode: `execute` beside direct gateway tools must come with
+            # the boundary note (models called the direct tools from execute
+            # code as tools.agent_enhancements_* -> "Unknown tool").
+            names = {
+                tool.get("function", {}).get("name") or tool.get("name", "")
+                for tool in doc.get("tools", [])
+            }
+            if "execute" in names and any(
+                    n.startswith("agent-enhancements_") for n in names):
+                system = json.dumps(doc.get("messages", []))
+                code_mode_boundary.append(
+                    "never from inside `execute` code" in system)
         if "count_tokens" in self.path:
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -380,8 +394,10 @@ class Mock(BaseHTTPRequestHandler):
                 # A real CLI must consume the list-change notification while
                 # handling a normal model-requested local health call.
                 config = json.loads(api_config_path.read_text())
+                # Version 2 credentials are string arrays; a bare string
+                # makes the whole file invalid (fail closed).
                 config["api_keys"]["OPENAI_API_KEY"] = (
-                    "local-fixture-unused-key" if stage == 0 else ""
+                    ["local-fixture-unused-key"] if stage == 0 else []
                 )
                 api_config_path.write_text(json.dumps(config))
                 time.sleep(1)
@@ -747,13 +763,17 @@ def main() -> None:
                 continue
             try:
                 empty = json.loads(api_file.read_text())
-                empty["api_keys"]["OPENAI_API_KEY"] = ""
+                empty["api_keys"]["OPENAI_API_KEY"] = []
                 api_file.write_text(json.dumps(empty))
                 runenv = {**env}
                 if name == "opencode":
                     runenv["OPENAI_API_KEY"] = "fixture-local-only"
                 if name == "claude-code":
                     runenv["CLAUDE_CONFIG_DIR"] = str(claude_config)
+                    if exercise_tools:
+                        # Claude Code defers MCP schemas behind ToolSearch;
+                        # the fixture can only call a tool listed in full.
+                        runenv["ENABLE_TOOL_SEARCH"] = "false"
                 r = subprocess.run(
                     cmd,
                     capture_output=True,
@@ -795,6 +815,8 @@ def main() -> None:
             "Automatically discovered MCP tools:",
             {p: sorted(names) for p, names in tools_seen.items()},
         )
+        print("OpenCode execute+direct requests with boundary note:", code_mode_boundary)
+        assert all(code_mode_boundary), "OpenCode: execute offered without the direct-tool boundary note"
         endpoints = {
             "codex": "/v1/responses",
             "claude-code": "/v1/messages",
@@ -826,11 +848,14 @@ def main() -> None:
                     [],
                 )
                 print(agent, "live cloud visibility stages:", stages)
-                expected = (
-                    ([False, True, False], [False, False, False])
-                    if agent == "codex"
-                    else ([False, True, False],)
-                )
+                # Codex keeps a per-turn catalog snapshot; Claude Code applies
+                # an added tool but keeps it listed after revocation. Both are
+                # host caching: the gateway still rechecks every call (the
+                # credential states below must be [True, False]).
+                expected = {
+                    "codex": ([False, True, False], [False, False, False]),
+                    "claude-code": ([False, True, False], [False, True, True]),
+                }.get(agent, ([False, True, False],))
                 assert stages in expected, f"{agent}: unexpected live tool visibility"
                 observed = next(
                     (
@@ -849,11 +874,15 @@ def main() -> None:
                     True,
                     False,
                 ], f"{agent}: automatic MCP calls did not observe current credentials"
-                if agent == "codex" and stages == [False, False, False]:
+                if stages != [False, True, False]:
                     print(
-                        "Codex retains a tool catalog snapshot during one turn; revoked calls are still checked by the gateway."
+                        f"{agent} retains a tool catalog snapshot; revoked calls are still checked by the gateway."
                     )
+        # A Codex-only run writes nothing here: its trusted hooks pin the
+        # checkout store (read through pinned_codex_memory below).
+        (root / "memory").mkdir(exist_ok=True)
         with sqlite3.connect(root / "memory/memory.db") as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS memories (agent TEXT, key TEXT, value TEXT)")
             rows = conn.execute("SELECT agent, value FROM memories").fetchall()
             if any(name == "codex" for name, _ in results):
                 pinned = pinned_codex_memory(started_utc)

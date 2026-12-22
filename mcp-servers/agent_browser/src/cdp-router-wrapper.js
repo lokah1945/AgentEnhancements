@@ -29,12 +29,21 @@ function setBrowserLauncher(launcher) {
   return previous;
 }
 
+const INSTALL_BROWSERS = 'npm --prefix mcp-servers/agent_browser ci && ' +
+  'npm --prefix mcp-servers/agent_browser run install-browsers';
+
 /**
  * Playwright appends its launch call log (the full argv, including any proxy
  * setting) to launch failures. Keep the first paragraph only.
  */
 function sanitizeLaunchError(error) {
   const message = String((error && error.message) || error);
+  if (/Executable doesn't exist/.test(message)) {
+    // The installed Playwright expects a browser revision that is absent
+    // (fresh checkout, or a Playwright upgrade without a browser install).
+    return new Error('Chromium for agent_browser is not installed for the current Playwright version. ' +
+      `From the AgentEnhancements checkout run: ${INSTALL_BROWSERS}`);
+  }
   const lines = message.split('\n');
   const callLog = lines.findIndex((line) => line.trimStart().startsWith('Call log:'));
   const trimmed = callLog >= 0 ? lines.slice(0, callLog).join('\n').trim() : message;

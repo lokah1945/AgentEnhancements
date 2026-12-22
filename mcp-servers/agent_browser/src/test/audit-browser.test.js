@@ -97,6 +97,22 @@ test('launch failures do not leak the Playwright call log', async () => {
   assert.doesNotMatch(text, /Call log|secret|proxy-server/);
 });
 
+test('a missing Playwright browser names the install command', async () => {
+  // Observed at runtime: a Playwright upgrade or fresh checkout without the
+  // matching browser revision failed every navigation with a bare path.
+  wrapper.setBrowserLauncher({ launchPersistentContext: async () => {
+    throw new Error("browserType.launchPersistentContext: Executable doesn't exist at /x/chromium_headless_shell-1255/chrome-headless-shell\n" +
+      '╔════╗\n║ Looks like Playwright was just installed or updated. ║\n║ Please run: npx playwright install ║\n╚════╝');
+  } });
+  await TOOLS.session_create({ sessionId: 'browser-missing' }, {});
+  const response = await call('get_current_url', { sessionId: 'browser-missing' });
+  assert.equal(response.result.isError, true);
+  const text = response.result.content[0].text;
+  assert.match(text, /not installed/);
+  assert.match(text, /npm --prefix mcp-servers\/agent_browser run install-browsers/);
+  assert.doesNotMatch(text, /╔|║/);
+});
+
 // --------------------------------------------------------------- browser-12
 
 test('orphan cleanup refuses to run when the sessions index is unreadable', async () => {

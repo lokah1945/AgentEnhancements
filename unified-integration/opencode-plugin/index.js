@@ -136,6 +136,22 @@ function codeModeDelivery(tool, ref, system, execute) {
   return body === fields.join("")
 }
 
+/** Name the Code Mode boundary when OpenCode offers `execute` beside our
+ * direct gateway tools. The managed server is `codemode: false`, so its
+ * tools are absent from execute's `tools` object; models were observed
+ * calling `tools.agent_enhancements_task_router_dispatch(...)` from execute
+ * code and failing with "Unknown tool". A gateway the user moved into Code
+ * Mode has no direct ids here and is described by the host's own catalog. */
+export function directToolBoundary(tools) {
+  if (!tools || typeof tools !== "object" || !Object.hasOwn(tools, "execute")) return ""
+  const direct = Object.keys(tools).filter((id) => id.startsWith("agent-enhancements_")).sort()
+  if (!direct.length) return ""
+  const example = direct.includes("agent-enhancements_task_router_dispatch") ?
+    "agent-enhancements_task_router_dispatch" : direct[0]
+  return `AgentEnhancements MCP tools are direct tool calls named agent-enhancements_<tool> (e.g. ${example}), ` +
+    "never from inside `execute` code: its `tools` object lacks them."
+}
+
 /** OpenCode connects MCP asynchronously. Wait for our managed server before
  * the first model request captures its immutable tool snapshot. */
 async function readyMcp(ctx) {
@@ -272,7 +288,8 @@ export default {
         bootstrap = input.system.some((part) => part.type === "text" && part.text.includes(bootstrap)) ?
           workflow : "AgentEnhancements bootstrap (L0):\n" + bootstrap + "\n" + workflow
       }
-      const text = [bootstrap, context?.previous, context?.skills].filter(Boolean).join("\n\n")
+      const text = [bootstrap, directToolBoundary(input.tools), context?.previous, context?.skills]
+        .filter(Boolean).join("\n\n")
       if (text) input.system.push({ type: "text", text })
       // Stop is a turn-end event. Tool-loop continuations also reach this
       // hook; running Stop there appended observer checkpoints and replaced

@@ -269,9 +269,17 @@ if __name__ == "__main__":
 class SelectionToolTests(GatewayTestCase):
     """Mode 1: ae_select_capabilities is a gateway built-in backed by adaptive_preflight."""
 
+    def setUp(self) -> None:
+        super().setUp()
+        self.config["preflight"] = {"mode": 1}
+        self.write_config()
+
     def fake_module(self, host_selection, schema=None):
         return SimpleNamespace(
             HOST_SELECTION_TOOL="ae_select_capabilities",
+            MODE_NATIVE=1,
+            load_model_config=lambda config: SimpleNamespace(
+                mode=(config.get("preflight") or {}).get("mode", 0)),
             host_selection=host_selection,
             host_selection_tool_definition=lambda: {
                 "name": "ae_select_capabilities",
@@ -308,6 +316,26 @@ class SelectionToolTests(GatewayTestCase):
         schema = tools["ae_select_capabilities"].inputSchema
         self.assertNotIn("title", schema)
         self.assertNotIn("title", schema["properties"]["task"])
+
+    def test_listed_only_when_the_effective_mode_is_native(self):
+        # Modes 0, 2 and 3 never use it: listing it there cost ~240 schema
+        # tokens per cold start (over the 1,800 budget) and invited calls
+        # without a candidate_set. A rejected Mode 1 config falls back to 0.
+        real = self.gw.preflight_module()
+        self.assertIsNotNone(real)
+        for preflight, listed in (({"mode": 1}, True), ({"mode": 0}, False),
+                                  ({"mode": 2}, False), ({"mode": 3}, False),
+                                  ({"mode": True}, False), ({}, False)):
+            self.config["preflight"] = preflight
+            self.write_config()
+            tools = self.listed(real)
+            self.assertEqual("ae_select_capabilities" in tools, listed, preflight)
+            self.assertIn("ae_health", tools)
+        self.config["preflight"] = {"mode": 2}
+        self.write_config()
+        result = self.call(self.fake_module(
+            lambda *_a, **_k: {"ok": True, "context": "x", "error": ""}), {"task": "x"})
+        self.assertTrue(result.isError)
 
     def test_absent_and_gateway_healthy_when_import_fails(self):
         tools = self.listed(None)
@@ -505,6 +533,60 @@ class ExternalConcurrencyTests(GatewayTestCase):
         self.assertEqual(self.run_workers(body), self.gw.EXTERNAL_CONCURRENCY)
 
 
+class ExternalReadTimeoutTests(GatewayTestCase):
+    """The gateway must not give up on a backend before its own watchdog.
+
+    agent_browser answers every call through its own watchdog (120 s by
+    default, longer for a requested navigation timeout, at most 30 min). A
+    90 s gateway read timeout cut those calls first ("External MCP request
+    timed out") while the browser was still working and its queue blocked.
+    """
+
+    def session_timeout(self, name, settings):
+        gw = self.gw
+        seen = {}
+
+        class FakeSession:
+            def __init__(self, *_a, read_timeout_seconds=None, **_k):
+                seen["timeout"] = read_timeout_seconds
+
+            async def __aenter__(self):
+                raise RuntimeError("stop after construction")
+
+            async def __aexit__(self, *_exc):
+                return False
+
+        @asynccontextmanager
+        async def fake_stdio(*_a, **_k):
+            yield (None, None)
+
+        async def check():
+            worker = gw.External(name, {"command": [sys.executable], **settings}, self.config)
+            with patch.object(gw, "ClientSession", FakeSession), \
+                    patch.object(gw, "stdio_client", fake_stdio), \
+                    patch.object(gw, "external_launch_current", lambda *_a: True), \
+                    patch.object(gw, "external_command", lambda command: command):
+                await worker.run()
+
+        asyncio.run(check())
+        return seen["timeout"].total_seconds()
+
+    def test_unknown_backend_keeps_the_default_backstop(self):
+        self.assertEqual(self.session_timeout("fixture-mcp", {}),
+                         self.gw.EXTERNAL_READ_TIMEOUT_SECONDS)
+
+    def test_agent_browser_outlasts_its_own_longest_watchdog(self):
+        # MAX_TOOL_TIMEOUT_MS in mcp-servers/agent_browser/src/index.js.
+        self.assertGreater(self.session_timeout("agent-browser-mcp", {}), 30 * 60)
+
+    def test_configured_timeout_is_honoured_and_bounded(self):
+        self.assertEqual(self.session_timeout("fixture-mcp", {"timeout_seconds": 300}), 300)
+        for bad in (0, -5, "600", True, 10 ** 9):
+            self.assertEqual(
+                self.session_timeout("fixture-mcp", {"timeout_seconds": bad}),
+                self.gw.EXTERNAL_READ_TIMEOUT_SECONDS, bad)
+
+
 class HealthWithoutHealthToolTests(GatewayTestCase):
     """A backend without a health tool is reported from session state, never probed."""
 
@@ -535,3 +617,26 @@ class HealthWithoutHealthToolTests(GatewayTestCase):
         response, calls = asyncio.run(check())
         self.assertEqual(calls, [])
         self.assertEqual(response.structuredContent["backends"]["plain-mcp"]["status"], "ok")
+
+
+class HealthReportsRejectedConfigTests(GatewayTestCase):
+    """A rejected ui.api.json must be visible in ae_health, not silent."""
+
+    def health(self):
+        async def check():
+            return await self.gw.Gateway().call_tool("ae_health", {})
+        return asyncio.run(check())
+
+    def test_rejected_configuration_degrades_health_with_its_reason(self):
+        self.api_file.write_text(json.dumps(
+            {"version": 2, "api_keys": {"OPENAI_API_KEY": "sk-string-not-array"}}))
+        response = self.health()
+        entry = response.structuredContent["backends"]["ae_config"]
+        self.assertEqual(entry["status"], "invalid")
+        self.assertEqual(entry["reason"], "version 2 credential values must be string arrays")
+        self.assertEqual(response.structuredContent["status"], "degraded")
+        self.assertNotIn("sk-string-not-array", response.content[0].text)
+
+    def test_valid_configuration_adds_no_entry(self):
+        response = self.health()
+        self.assertNotIn("ae_config", response.structuredContent["backends"])

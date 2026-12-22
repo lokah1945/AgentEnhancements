@@ -36,6 +36,10 @@ them "not installed by AE; unverified" instead of printing a run command.
 An external server can never take a built-in tool name: servers whose name
 maps to a built-in prefix (for example `style` for `style-mcp`) are not
 exposed. A JSON-RPC error from an external server fails only that call.
+The gateway waits 90 s for one external call, or the server's own
+`timeout_seconds` (1-3600) from `ui.api.json`; agent-browser gets 31 min,
+above its own watchdog (120 s by default, at most 30 min), so the browser,
+not the gateway, decides when a call has timed out.
 
 Task router is hidden until explicitly enabled in `ui.api.json`. Its command
 execution has the user's privileges. Host permissions remain the execution
@@ -63,10 +67,13 @@ and [credential references](ENV_VARS.md).
 ### Browser profile storage
 
 The optional agent-browser backend is disabled in a fresh configuration
-until its Node dependencies and Chromium are installed deliberately.
+until its Node dependencies and Chromium are installed deliberately:
+`npm --prefix mcp-servers/agent_browser ci` and then
+`npm --prefix mcp-servers/agent_browser run install-browsers` (repeat both
+after every Playwright upgrade).
 Its default profiles are under `.agentenhancements/cache/browser/profiles`
 in the checkout. Each custom profile root owns its session index; directories
-are0700 and index files0600. Session identifiers cannot traverse outside
+are 0700 and index files 0600. Session identifiers cannot traverse outside
 the profile directory. `npm --prefix mcp-servers/agent_browser test` runs
 offline storage and boundary regressions; live browser flows still need
 Chromium and a separately configured runtime.

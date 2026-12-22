@@ -203,7 +203,8 @@ def run_case(output: Path, mode: int, scenario: str = "selected", *, code_mode: 
     assert set(ids) <= set(in_c), f"fixture ids must be in the candidate set: {in_c}"
     responses = [SelectorFixture.tool_call("selected", ids)]
     if scenario == "abstain":
-        prompt = "AE_SYNTHETIC_ONLY: Reply with the number 4."
+        # Same non-empty C, the selector declines. (An empty C never calls
+        # the selector at all, so a trivial prompt cannot model abstain.)
         responses = [SelectorFixture.tool_call("abstain")]
     elif scenario == "unavailable":
         # C only offers deliverable ids, so an undeliverable pick can only
@@ -337,14 +338,22 @@ def run_case(output: Path, mode: int, scenario: str = "selected", *, code_mode: 
         assert user_texts == [prompt], "decoded user prompt changed"
         tools = {t["function"]["name"]: t["function"] for t in first["tools"]}
         context = "\n".join(m["content"] for m in first["messages"] if m["role"] == "system")
+        # OpenCode >= 2.4 shows a partial Code Mode catalog ("N tools, M
+        # shown") and finds the rest with search(). The plugin cannot certify
+        # an unlisted tool, so a package naming it degrades to Mode 0 cards
+        # instead of delivering an unproven reference.
+        shown = not code_mode or probe in context
         if scenario != "stale":
             if code_mode:
-                assert "execute" in tools and probe in context, "Code Mode tool/schema missing"
-                assert probe + "({\n  path: string," in context, "required path schema changed"
+                assert "execute" in tools, "Code Mode execute tool missing"
+                assert re.search(r"\n- agent-enhancements \(\d+ tools(?:, \d+ shown)?\)", context), \
+                    "Code Mode agent-enhancements namespace missing"
+                if shown:
+                    assert probe + "({\n  path: string," in context, "required path schema changed"
             else:
                 assert probe in tools, "direct MCP tool/schema missing"
                 assert "path" in tools[probe]["parameters"]["required"], "required path schema changed"
-        selected = mode == 2 and scenario == "selected"
+        selected = mode == 2 and scenario == "selected" and shown
         if selected:
             assert len(selector.requests) == 1
             assert "AgentEnhancements preflight" in context

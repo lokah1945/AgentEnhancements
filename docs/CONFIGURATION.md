@@ -42,12 +42,15 @@ so one provider can hold several keys:
 `[]`, a missing reference, `""` and whitespace-only entries are not
 credentials. Entries are trimmed and identical keys are de-duplicated; at
 most 32 keys per reference. A version 2 file with a plain string value is
-rejected (fail closed). First-party adapters (`search-mcp`) choose a key per
-HTTP request, round-robin, and pause a key for a bounded time after a
-401/402/403/429-style answer; external stdio MCP servers receive the first
-usable key when they start, so they are not described as rotating. Rotation
-and cooldown state lives in the gateway process memory only. Several keys
-are not a promise of a higher provider quota.
+rejected (fail closed): cloud keys, external MCP servers and preflight are all
+off until it is fixed. `ae_health` then reports an `ae_config` entry and
+`doctor.py` prints `Config: INVALID` with the secret-free reason. First-party
+adapters (`search-mcp`) choose a key per HTTP request, round-robin, and pause
+a key for a bounded time after a 401/402/403/429-style answer; external stdio
+MCP servers receive the first usable key when they start, so they are not
+described as rotating. Rotation and cooldown state lives in the gateway
+process memory only. Several keys are not a promise of a higher provider
+quota.
 
 **Migration.** Version 1 files (string credentials) keep working and
 `api_config.py status` reports `"migration_pending": true`. Setup runs the

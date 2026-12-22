@@ -6,7 +6,8 @@
   "type": "commonjs",
   "scripts": {
     "start": "node src/index.js",
-    "test": "node --test src/test/*.test.js"
+    "test": "node --test src/test/*.test.js",
+    "install-browsers": "node scripts/install-browsers.js"
   },
   "dependencies": {
     "playwright": "^1.66.1",

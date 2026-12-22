@@ -41,6 +41,8 @@ from api_config import (
     ROOT,
     BUILTIN_ANY_OF,
     cloud_available,
+    config_path,
+    config_problem,
     external_command,
     has_usable_key,
     public_name,
@@ -66,6 +68,23 @@ HEALTH_TOOL = "ae_health"
 SELECTION_TOOL = "ae_select_capabilities"
 # Concurrent in-flight calls per external backend.
 EXTERNAL_CONCURRENCY = 4
+# Read timeout for one external call: a backstop for a backend that stops
+# answering. A backend may set `timeout_seconds` (1-3600) in ui.api.json.
+EXTERNAL_READ_TIMEOUT_SECONDS = 90.0
+# Backends that answer every call through their own watchdog must outlast
+# it, or the gateway reports a timeout while the work is still running:
+# agent_browser's ladder is 120 s by default and at most 30 min.
+SELF_TIMED_BACKENDS = {"agent-browser-mcp": 31 * 60.0}
+
+
+def external_read_timeout(name: str, settings: dict) -> float:
+    """Seconds the gateway waits for one call to the named backend."""
+    configured = settings.get("timeout_seconds")
+    if type(configured) in (int, float) and 1 <= configured <= 3600:
+        return float(configured)
+    return SELF_TIMED_BACKENDS.get(name, EXTERNAL_READ_TIMEOUT_SECONDS)
+
+
 _PREFLIGHT_RETRY = 30.0
 _preflight_cache: dict[str, Any] = {"module": None, "failed_at": None}
 
@@ -229,7 +248,9 @@ class External:
                             task.add_done_callback(inflight.discard)
 
                     async with ClientSession(
-                        reader, writer, read_timeout_seconds=timedelta(seconds=90),
+                        reader, writer,
+                        read_timeout_seconds=timedelta(
+                            seconds=external_read_timeout(self.name, self.settings)),
                         message_handler=on_message,
                     ) as session:
                         holder["session"] = session
@@ -521,20 +542,25 @@ class Gateway:
                     }
                 result[tool.name] = (name, original.name, tool)
         result[HEALTH_TOOL] = ("__gateway__", HEALTH_TOOL, self._health_tool())
-        selection = self._selection_tool()
+        selection = self._selection_tool(config)
         if selection is not None:
             result[SELECTION_TOOL] = ("__gateway__", SELECTION_TOOL, selection)
         return result
 
-    def _selection_tool(self) -> types.Tool | None:
+    def _selection_tool(self, config: dict) -> types.Tool | None:
         """The Mode 1 native selection tool, defined by adaptive_preflight.
 
-        Unlisted (not an error) when the module or its definition is unusable.
+        Listed only while the effective preflight mode is 1: Modes 0, 2 and 3
+        never call it, and its schema would cost every cold start. A mode
+        change re-lists through tools/list_changed. Unlisted (not an error)
+        when the module or its definition is unusable.
         """
         module = preflight_module()
         if module is None:
             return None
         try:
+            if module.load_model_config(config).mode != module.MODE_NATIVE:
+                return None
             doc = dict(module.host_selection_tool_definition())
             doc["name"] = SELECTION_TOOL
             schema = doc.get("inputSchema")
@@ -745,6 +771,12 @@ class Gateway:
                 report[server] = {"status": "error"}
             elif (entry := probe.result()) is not None:
                 report[server] = entry
+        problem = config_problem()
+        if problem:
+            report["ae_config"] = {
+                "status": "invalid", "reason": problem, "file": str(config_path()),
+                "effect": "cloud keys, external MCP servers and preflight are off until fixed",
+            }
         overall = (
             "ok"
             if all(v.get("status") == "ok" for v in report.values()) or not report

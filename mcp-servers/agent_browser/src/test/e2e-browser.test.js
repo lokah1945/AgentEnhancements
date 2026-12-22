@@ -1,6 +1,6 @@
 /**
  * End-to-end over stdio with a real Chromium. Opt-in: AGENT_BROWSER_E2E=1
- * (needs the Playwright Chromium build, e.g. `npx playwright install chromium`).
+ * (needs the Playwright Chromium build: `npm run install-browsers`).
  * Only a loopback HTTP server started by the test is visited.
  */
 
@@ -58,6 +58,11 @@ test('stdio session drives a real browser end to end', { skip: !enabled && 'set 
     assert.equal(attrs.attributes.title, "it's");
     const text = await call('extract', { sessionId: 'e2e', xpath: "//p[@title=\"it's\"]" });
     assert.equal(text.data, 'Hello First');
+    // get_text: whole page by default; one element by selector or xpath
+    // (a selector was silently ignored before and returned the whole page).
+    assert.match((await call('get_text', { sessionId: 'e2e' })).text, /Hello First[\s\S]*next/);
+    assert.equal((await call('get_text', { sessionId: 'e2e', selector: '#a\\:b' })).text, 'Hello First');
+    assert.equal((await call('get_text', { sessionId: 'e2e', xpath: '//a' })).text, 'next');
     assert.equal((await call('cdp_evaluate', { sessionId: 'e2e', expression: '6 * 7' })).value, 42);
 
     const tabs = await call('tab_list', { sessionId: 'e2e' });

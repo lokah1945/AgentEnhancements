@@ -16,7 +16,10 @@ try {
   process.env.AGENT_MEMORY_ROOT = join(root, "memory")
   process.env.AGENT_ENHANCEMENTS_STATE_DIR = join(root, "ae-state")
   process.env.TASK_OBSERVER_WORKSPACE = join(root, "observer")
-  const { default: plugin, deliveredTools, runtime, registryCommand } = await import("../opencode-plugin/index.js")
+  // Hermetic preflight: never read the developer's live ui.api.json (a
+  // configured Mode 2/3 would make this fixture call a real selector API).
+  process.env.AGENT_ENHANCEMENTS_API_FILE = join(root, "ui.api.json")
+  const { default: plugin, deliveredTools, runtime, registryCommand, directToolBoundary } = await import("../opencode-plugin/index.js")
   const stopFlushes = async () => {
     let count = 0
     for (const name of await readdir(join(root, "observer"), { recursive: true }).catch(() => [])) {
@@ -100,6 +103,28 @@ try {
   assert.match(bootstrapText, /Keep unrelated instructions/)
   assert.match(bootstrapText, /historical notes \(7-day TTL\)/)
   assert.match(bootstrapText, /native CLI context compaction/)
+  // Code Mode boundary: with OpenCode's `execute` tool present, models were
+  // observed calling the direct gateway tools as
+  // `tools.agent_enhancements_task_router_dispatch(...)` inside execute code
+  // ("Unknown tool"). The direct tool ids must be named, with the boundary.
+  const directId = "agent-enhancements_task_router_dispatch"
+  const withExecute = { sessionID: "session-one", system: [], messages: [], tools: {
+    execute: { input: { type: "object", properties: { code: { type: "string" } } } },
+    [directId]: { input: { type: "object", properties: {} } },
+    "agent-enhancements_ae_health": { input: { type: "object", properties: {} } },
+  } }
+  await hooks.get("context")(withExecute)
+  const boundary = withExecute.system.map((part) => part.text).join("\n")
+  assert.match(boundary, new RegExp(`direct tool[^\\n]*${directId}`))
+  assert.match(boundary, /never from (?:inside )?`?execute`?/)
+  assert.equal(directToolBoundary(withExecute.tools), directToolBoundary({ ...withExecute.tools }))
+  // No execute tool, or a gateway the user moved into Code Mode: no note.
+  assert.equal(directToolBoundary({ [directId]: {} }), "")
+  assert.equal(directToolBoundary({ execute: {} }), "")
+  assert.equal(directToolBoundary(undefined), "")
+  const withoutExecute = { sessionID: "session-one", system: [], messages: [], tools: { [directId]: {} } }
+  await hooks.get("context")(withoutExecute)
+  assert.doesNotMatch(withoutExecute.system.map((part) => part.text).join("\n"), /never from (?:inside )?`?execute/)
   await hooks.get("experimental.idle")({ sessionID: "session-one" })
   await hooks.get("prompt")({ sessionID: "session-two", prompt: { text: "security audit" } })
   const restored = { sessionID: "session-two", system: [], messages: [] }

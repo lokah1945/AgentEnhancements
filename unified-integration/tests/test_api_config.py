@@ -158,6 +158,29 @@ class ConfigurationTests(unittest.TestCase):
                     api.status()["configuration"], "config_unavailable_or_invalid"
                 )
 
+    def test_rejected_configuration_names_a_secret_free_reason(self):
+        # A v2 key written as a string (not an array) rejected the whole
+        # file silently: cloud keys, external servers and preflight vanished.
+        secret = "sk-live-must-not-leak"
+        with configuration() as path:
+            path.write_text(json.dumps({"version": 2, "api_keys": {"OPENAI_API_KEY": secret}}))
+            self.assertEqual(api.config_problem(), "version 2 credential values must be string arrays")
+            path.write_text('{"version": 2, "api_keys": {"K": ["' + secret + '"]},')
+            problem = api.config_problem()
+            self.assertTrue(problem.startswith("invalid JSON at line 1 column"), problem)
+            self.assertNotIn(secret, problem)
+            path.write_text(json.dumps({"version": 2, "api_keys": {"OPENAI_API_KEY": [secret]}}))
+            self.assertIsNone(api.config_problem())
+            path.unlink()
+            self.assertIsNone(api.config_problem())  # absent: not yet initialized
+
+    def test_every_validation_message_is_a_known_safe_reason(self):
+        import re
+        source = (UI_DIR / "scripts/api_config.py").read_text()
+        raised = set(re.findall(r'raise ValueError\("([^"]+)"\)', source))
+        self.assertTrue(raised)
+        self.assertLessEqual(raised, api.SAFE_CONFIG_REASONS)
+
     def test_disabled_local_backend_and_registry_are_hidden(self):
         with configuration() as path:
             edit(path, lambda d: d["mcp"]["style-mcp"].update(enabled=False))

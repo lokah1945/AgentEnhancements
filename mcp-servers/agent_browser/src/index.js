@@ -334,7 +334,8 @@ const TOOL_SCHEMAS = {
             "load",
             "networkIdle"
           ],
-          "default": "domContentLoaded"
+          "default": "domContentLoaded",
+          "description": "Lifecycle event to wait for. networkIdle never fires on pages with polling or open connections (many SPAs); prefer domContentLoaded or load there"
         },
         "referrer": {
           "type": "string"
@@ -529,10 +530,12 @@ const TOOL_SCHEMAS = {
           "type": "string"
         },
         "selector": {
-          "type": "string"
+          "type": "string",
+          "description": "Standard CSS selector (document.querySelector). Playwright/jQuery extensions such as :has-text() or :contains() are invalid; match by text with xpath instead"
         },
         "xpath": {
-          "type": "string"
+          "type": "string",
+          "description": "XPath expression, e.g. //button[contains(normalize-space(.), 'Save')]"
         },
         "position": {
           "type": "object",
@@ -593,10 +596,12 @@ const TOOL_SCHEMAS = {
           "type": "string"
         },
         "selector": {
-          "type": "string"
+          "type": "string",
+          "description": "Standard CSS selector (document.querySelector). Playwright/jQuery extensions such as :has-text() or :contains() are invalid; match by text with xpath instead"
         },
         "xpath": {
-          "type": "string"
+          "type": "string",
+          "description": "XPath expression, e.g. //button[contains(normalize-space(.), 'Save')]"
         },
         "text": {
           "type": "string"
@@ -639,10 +644,12 @@ const TOOL_SCHEMAS = {
           "type": "string"
         },
         "selector": {
-          "type": "string"
+          "type": "string",
+          "description": "Standard CSS selector (document.querySelector). Playwright/jQuery extensions such as :has-text() or :contains() are invalid; match by text with xpath instead"
         },
         "xpath": {
-          "type": "string"
+          "type": "string",
+          "description": "XPath expression, e.g. //button[contains(normalize-space(.), 'Save')]"
         },
         "position": {
           "type": "object",
@@ -694,7 +701,8 @@ const TOOL_SCHEMAS = {
           "type": "number"
         },
         "selector": {
-          "type": "string"
+          "type": "string",
+          "description": "Standard CSS selector (document.querySelector). Playwright/jQuery extensions such as :has-text() or :contains() are invalid; match by text with xpath instead"
         },
         "humanize": {
           "type": "boolean",
@@ -1017,10 +1025,12 @@ const TOOL_SCHEMAS = {
           "type": "string"
         },
         "selector": {
-          "type": "string"
+          "type": "string",
+          "description": "Standard CSS selector (document.querySelector). Playwright/jQuery extensions such as :has-text() or :contains() are invalid; match by text with xpath instead"
         },
         "xpath": {
-          "type": "string"
+          "type": "string",
+          "description": "XPath expression, e.g. //button[contains(normalize-space(.), 'Save')]"
         },
         "attribute": {
           "type": "string"
@@ -1059,10 +1069,12 @@ const TOOL_SCHEMAS = {
           "type": "string"
         },
         "selector": {
-          "type": "string"
+          "type": "string",
+          "description": "Standard CSS selector (document.querySelector). Playwright/jQuery extensions such as :has-text() or :contains() are invalid; match by text with xpath instead"
         },
         "xpath": {
-          "type": "string"
+          "type": "string",
+          "description": "XPath expression, e.g. //button[contains(normalize-space(.), 'Save')]"
         },
         "attributes": {
           "type": "array",
@@ -1110,10 +1122,12 @@ const TOOL_SCHEMAS = {
           "type": "string"
         },
         "selector": {
-          "type": "string"
+          "type": "string",
+          "description": "Standard CSS selector (document.querySelector). Playwright/jQuery extensions such as :has-text() or :contains() are invalid; match by text with xpath instead"
         },
         "xpath": {
-          "type": "string"
+          "type": "string",
+          "description": "XPath expression, e.g. //button[contains(normalize-space(.), 'Save')]"
         },
         "fullPage": {
           "type": "boolean",
@@ -1250,12 +1264,20 @@ const TOOL_SCHEMAS = {
   },
   "get_text": {
     "name": "get_text",
-    "description": "Get page text content",
+    "description": "Get the rendered text of the page, or of one element when selector or xpath is given",
     "inputSchema": {
       "type": "object",
       "properties": {
         "sessionId": {
           "type": "string"
+        },
+        "selector": {
+          "type": "string",
+          "description": "Standard CSS selector (document.querySelector). Playwright/jQuery extensions such as :has-text() or :contains() are invalid; match by text with xpath instead"
+        },
+        "xpath": {
+          "type": "string",
+          "description": "XPath expression, e.g. //button[contains(normalize-space(.), 'Save')]"
         }
       },
       "required": [

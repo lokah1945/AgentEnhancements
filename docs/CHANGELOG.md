@@ -1,11 +1,38 @@
 ---
 title: Changelog
 version: 1.10
-last_updated: 2026-12-21
+last_updated: 2026-12-22
 audience: all
 ---
 
 ## Changelog
+
+## 2026-12-22 - Runtime audit: OpenCode Code Mode, agent-browser, health
+
+Fixes for failures seen in real OpenCode and Claude Code sessions:
+
+- OpenCode: models called the direct gateway tools from `execute` code
+  (`Unknown tool 'agent_enhancements_task_router_dispatch'`). The plugin now
+  names the boundary in every request that offers `execute` beside direct
+  `agent-enhancements_*` tools; the native smoke asserts it on OpenCode.
+- The gateway lists `ae_select_capabilities` only while the effective
+  preflight mode is 1 (it cost about 240 schema tokens per cold start in
+  Modes 0, 2 and 3 and pushed the tool budget past 1,800).
+- External MCP calls wait `timeout_seconds` (default 90 s); agent-browser
+  gets 31 min so its own watchdog (120 s default) answers first instead of
+  a generic gateway timeout while the browser was still working.
+- agent-browser: `npm run install-browsers` installs the Chromium build the
+  locked Playwright needs into the gateway's browser directory; a missing
+  build names that command; `doctor.py` reports lockfile drift (the
+  Dependabot bump to Playwright 1.66.1 needed Chromium 1260). `get_text`
+  takes an optional `selector`/`xpath` (it ignored a selector and returned
+  the whole page), and selector/`waitUntil` schemas explain CSS-only
+  selectors and `networkIdle`.
+- A rejected `ui.api.json` is no longer silent: `ae_health` adds an
+  `ae_config` entry and `doctor.py` prints the secret-free reason.
+- Smokes updated to current hosts: OpenCode 2.4 partial Code Mode catalog,
+  abstain with a non-empty candidate set, version 2 credential arrays,
+  Claude Code tool deferral and catalog snapshots.
 
 ## 2026-12-22 - Adaptive preflight: Modes 1-3 are one pipeline
 

@@ -1383,16 +1383,23 @@ const SHUTDOWN_WATCHDOG_MS = 20000;
 
 /** Per-call time limit (AGENT_BROWSER_TOOL_TIMEOUT_MS), longer when the call asks for a longer navigation timeout. */
 const MAX_TOOL_TIMEOUT_MS = 30 * 60 * 1000;
+// Watchdog limits come from this fixed ladder only; caller input merely picks
+// a rung, so no caller-supplied number ever reaches setTimeout.
+const TOOL_TIMEOUT_TIERS_MS = Object.freeze([
+  DEFAULT_TOOL_TIMEOUT_MS, 3 * 60 * 1000, 5 * 60 * 1000, 10 * 60 * 1000, MAX_TOOL_TIMEOUT_MS
+]);
 
 function toolTimeoutMs(args) {
   const configured = Number(process.env.AGENT_BROWSER_TOOL_TIMEOUT_MS);
-  let limit = Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_TOOL_TIMEOUT_MS;
-  if (isPlainObject(args) && Number.isFinite(args.timeout) && args.timeout > 0) {
-    limit = Math.max(limit, args.timeout + 10000);
+  const base = Number.isFinite(configured) && configured > 0
+    ? Math.min(configured, MAX_TOOL_TIMEOUT_MS) : DEFAULT_TOOL_TIMEOUT_MS;
+  const requested = isPlainObject(args) && Number.isFinite(args.timeout) && args.timeout > 0
+    ? args.timeout + 10000 : 0;
+  if (requested <= base) return base;
+  for (const tier of TOOL_TIMEOUT_TIERS_MS) {
+    if (tier >= requested) return tier;
   }
-  // setTimeout treats delays above 2^31-1 ms as 1 ms, and an unbounded
-  // caller-supplied value would pin the queue; cap it.
-  return Math.min(limit, MAX_TOOL_TIMEOUT_MS);
+  return MAX_TOOL_TIMEOUT_MS;
 }
 
 class ToolTimeoutError extends Error {}
@@ -1430,8 +1437,7 @@ async function callTool(params) {
 
   let result;
   const controller = new AbortController();
-  let limit = toolTimeoutMs(args);
-  if (!(limit > 0 && limit <= MAX_TOOL_TIMEOUT_MS)) limit = MAX_TOOL_TIMEOUT_MS;
+  const limit = toolTimeoutMs(args);
   let timer;
   try {
     const run = (async () => {

@@ -396,4 +396,13 @@ test('tool timeout is capped so huge caller timeouts cannot overflow setTimeout'
   const limit = toolTimeoutMs({ timeout: 2 ** 40 });
   assert.ok(limit > 0 && limit <= 30 * 60 * 1000, `limit ${limit}`);
   assert.ok(toolTimeoutMs({ timeout: 60000 }) >= 70000);
+  assert.equal(toolTimeoutMs({ timeout: 200000 }), 5 * 60 * 1000);
+  const saved = process.env.AGENT_BROWSER_TOOL_TIMEOUT_MS;
+  process.env.AGENT_BROWSER_TOOL_TIMEOUT_MS = '5000';
+  try {
+    assert.equal(toolTimeoutMs({}), 5000);
+  } finally {
+    if (saved === undefined) delete process.env.AGENT_BROWSER_TOOL_TIMEOUT_MS;
+    else process.env.AGENT_BROWSER_TOOL_TIMEOUT_MS = saved;
+  }
 });

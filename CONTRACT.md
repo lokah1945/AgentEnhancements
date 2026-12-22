@@ -586,7 +586,8 @@ by `unified-integration/scripts/adaptive_preflight.py` and tested by
     file). `mode` is the exact integer 0 (off, the baseline cards loader),
     1 (native: the host model makes the selection call), 2 (custom endpoint)
     or 3 (local Ollama); Modes 1-3 run one identical pipeline and differ only
-    in the model that makes the call; anything else (bool, numeric string, float) runs
+    in the model that makes the call; anything else (bool, numeric string,
+    float) runs
     Mode 0 with a stderr diagnosis; malformed JSON, duplicate fields or a
     non-object section invalidate the whole file (fail closed). Mode 2
     additionally requires a HTTPS `endpoint` without credentials or
@@ -615,7 +616,8 @@ by `unified-integration/scripts/adaptive_preflight.py` and tested by
   - **Contract:** Never executes, never sees history/tool
     payloads/memory/credentials. One pipeline for Modes 1-3: redacted intent
     (bounded to 2000 characters), candidate set C = `registry.paged_search`
-    (8 host-scoped cards that are deliverable in this host session; persisted atomically, owner-only, 2 h TTL, under
+    (8 host-scoped cards that are deliverable in this host session; persisted
+    atomically, owner-only, 2 h TTL, under
     `<state>/preflight/candidate-sets/`), and ONE function `select_capabilities`
     `{decision: selected|abstain, ids: <=3 ids from C, reason <=120}` called by
     the selector model (Mode 1: the host model through the MCP tool

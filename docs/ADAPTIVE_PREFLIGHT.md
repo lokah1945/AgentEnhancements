@@ -46,7 +46,8 @@ inference, instead of only listing heuristic candidates.
    readable SKILL.md, MCP servers need observed host tools, built-in
    capabilities are always deliverable, and plugin ids never are (no runtime
    entry point is proven), so the selector cannot pick something that would
-   force a Mode 0 fallback. `deliver_selection` re-checks at delivery time. C is persisted atomically (0600 file
+   force a Mode 0 fallback. `deliver_selection` re-checks at delivery time. C is
+   persisted atomically (0600 file
    in a 0700 directory) under
    `<state root>/preflight/candidate-sets/<token>.json`, together with the
    host tools observed in the hook event (the delivery proof) and the
@@ -55,6 +56,8 @@ inference, instead of only listing heuristic candidates.
    Entries expire after 2 h; expired entries are pruned and the count is
    capped at 256 on every write. This happens for every mode.
 3. **Selection function**, one definition for all modes:
+
+   <!-- markdownlint-disable MD013 -->
 
    ```json
    {"name": "select_capabilities",
@@ -67,6 +70,8 @@ inference, instead of only listing heuristic candidates.
                 "items": {"type": "string", "enum": ["<the ids of C>"]}},
         "reason": {"type": "string", "maxLength": 120}}}}
    ```
+
+   <!-- markdownlint-enable MD013 -->
 
    The arguments are deliberately flat so sub-1B local models can fill them.
    One shared system instruction (`SELECTOR_SYSTEM`) is sent to every
@@ -95,7 +100,7 @@ Mode 1 2 s (no model call), Mode 2 6 s, Mode 3 15 s.
 The hook renders the candidate set as cards (`- <typed id>: <summary>`, the
 same text the Mode 2/3 backends receive) and a short directive:
 
-```
+```text
 AgentEnhancements preflight (mode 1): candidate capabilities (registry rev ...):
 - skill:postgresql: ...
 Select: call MCP tool ae_select_capabilities once with candidate_set="cs-..." and
@@ -423,12 +428,14 @@ Idle host, the real 15 s hook deadline, 8 prompts (video probe, pytest for
 FastAPI, grant budget narrative, "reply with 4", slow PostgreSQL join,
 PowerPoint deck, Next.js hydration bug, Dockerfile security audit):
 
+<!-- markdownlint-disable MD013 -->
 | Model | Valid | Median / max latency (s) | Failure mode |
 | --- | ---: | ---: | --- |
 | `qwen3:0.6b` (default) | 5/8 | 10.3 / 15.0 | one id outside C, two deadline expiries (each falls back to Mode 0) |
 
 Without a deadline (4 prompts each, same host):
 
+<!-- markdownlint-disable MD013 -->
 | Model | Valid | Latency (s) | Failure mode |
 | --- | ---: | ---: | --- |
 | `hf.co/ajvikram/toolcall-2b-gguf:Q4_K_M` | 3/3 with candidates | 34-62 | always valid, but far beyond the 15 s hook deadline |
@@ -506,3 +513,5 @@ AE_SMOKE_OUTPUT="$(mktemp -d)"
   activating a plugin runtime; the package says so explicitly.
 - Selector relevance, abstain precision and native Auto authentication remain
   unmeasured. No real model comparison or user-credential inference was run.
+<!-- markdownlint-enable MD013 -->
+<!-- markdownlint-enable MD013 -->

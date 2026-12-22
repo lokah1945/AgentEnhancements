@@ -645,7 +645,8 @@ package render); they differ only in which model makes the function call. The
 selector returns up to three ids from the candidate set; AE validates identity
 and readiness locally and renders a bounded package (≤400 tokens) that replaces
 the candidate cards (Mode 1 shows the cards plus a directive naming the MCP tool
-`ae_select_capabilities`). Every failure path — timeout, invalid output, unavailable capability —
+`ae_select_capabilities`). Every failure path — timeout, invalid output,
+unavailable capability —
 falls back to the default cards for that turn, and invalid Mode 2/3 settings
 fail closed to Mode 0. Check the live state with
 `python3 unified-integration/scripts/adaptive_preflight.py --status x y`. See

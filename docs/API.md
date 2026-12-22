@@ -211,7 +211,8 @@ utilities default to never expiring unless a caller passes `ttl_days`.
 
 `runtime.py <claude-code|codex|opencode|hermes> [--text]` reads one native
 JSON event from stdin. Default Mode 0 performs no model/network inference;
-optional preflight Mode 2 (custom endpoint) and Modes 1 and 3 run one shared pipeline and differ only in
+optional preflight Mode 2 (custom endpoint) and Modes 1 and 3 run one shared
+pipeline and differ only in
 the model that calls `select_capabilities`: the host agent's own model (Mode 1,
 via the MCP tool `ae_select_capabilities`, backed by
 `adaptive_preflight.host_selection` / `host_selection_tool_definition`), a

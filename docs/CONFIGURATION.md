@@ -147,7 +147,8 @@ the `preflight` section of the same private `ui.api.json`:
 `0` (or a missing section) keeps the default discovery cards. `1` renders
 the candidate cards plus a directive and lets the host agent's own model make
 the selection call (MCP tool `ae_select_capabilities`); no endpoint or key is
-needed. Modes 1-3 share one pipeline and differ only in the selecting model. `2` uses a custom
+needed. Modes 1-3 share one pipeline and differ only in the selecting model. `2`
+uses a custom
 HTTPS endpoint with `endpoint` (HTTPS base URL), `sdk` (`openai` or
 `anthropic`), `model`, and the key held in `api_keys[api_key_ref]` of this
 file. `3` uses a local Ollama instance (`endpoint` default

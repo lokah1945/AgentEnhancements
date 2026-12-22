@@ -136,8 +136,10 @@ class MemoryCliTests(unittest.TestCase):
         stdout, _ = self.run_cli("claude-code", "load", "note")
         self.assertEqual(stdout.strip(), "session value")
 
-        stdout, _ = self.run_cli("claude-code", "delete", "note", "project_context")
-        self.assertIn("Not found: note", stdout)
+        stdout, stderr = self.run_cli("claude-code", "delete", "note", "project_context",
+                                      expected_status=1)
+        self.assertEqual(stdout, "")
+        self.assertIn("Not found: note", stderr)
 
     def test_cleanup_removes_expired_memories_and_keeps_active_ones(self):
         # The CLI rejects non-positive TTLs; create the expired row by

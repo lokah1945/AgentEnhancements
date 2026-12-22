@@ -255,7 +255,7 @@ def main():
         if delete_memory(key, mem_type, project):
             print(f"Deleted: {key}")
         else:
-            print(f"Not found: {key}")
+            print(f"Not found: {key}", file=sys.stderr)
             sys.exit(1)
 
     elif command == "cleanup":

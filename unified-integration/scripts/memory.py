@@ -271,7 +271,8 @@ def main():
         if memory.delete(key, mem_type):
             print(f"Deleted: {key}")
         else:
-            print(f"Not found: {key}")
+            print(f"Not found: {key}", file=sys.stderr)
+            sys.exit(1)
 
     elif command == "cleanup":
         count = memory.cleanup_expired()

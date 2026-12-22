@@ -47,7 +47,7 @@ class SetupStaticTests(unittest.TestCase):
             kept.write_text("tracked prompt\n")
             script = "\n".join([
                 "set -euo pipefail", "shopt -s globstar nullglob",
-                "log_info() { :; }; log_success() { :; }; log_warn() { :; }",
+                "log_info() { :; }; log_success() { :; }; log_warn() { :; }; require_committed_file() { :; }",
                 *functions,
                 f"BASE_DIR={str(base)!r}; UNIFIED_DIR={str(base / 'unified-integration')!r}",
                 "AGENTS=(codex)", "setup_prompts", "rm \"$UNIFIED_DIR/prompts/codex-system-prompt.txt\"",

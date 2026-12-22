@@ -21,12 +21,6 @@ AGENTS = ["claude-code", "codex", "copilot", "cursor", "gemini-cli",
           "hermes", "kiro", "opencode", "windsurf"]
 
 
-def heredoc(marker, terminator="EOF"):
-    start = SETUP.index(marker) + len(marker)
-    end = SETUP.index("\n" + terminator + "\n", start) + 1
-    return SETUP[start:end]
-
-
 def clean_env(**extra):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith("AGENT_ENHANCEMENTS_") and k not in
@@ -44,29 +38,8 @@ class TmpCase(unittest.TestCase):
         self.home.mkdir()
 
 
-class GeneratedFilesInSyncTests(unittest.TestCase):
-    """A second setup run must not dirty the tree: committed copies == generator."""
-
-    def test_launcher_matches_generator(self):
-        self.assertEqual((UI_DIR / "launch-agent.sh").read_text(),
-                         heredoc('cat > "$UNIFIED_DIR/launch-agent.sh" << \'EOF\'\n'))
-
-    def test_memory_cli_matches_generator(self):
-        self.assertEqual((UI_DIR / "scripts/memory.py").read_text(),
-                         heredoc('cat > "$UNIFIED_DIR/scripts/memory.py" << \'EOF\'\n'))
-
-    def test_compress_wrapper_matches_generator(self):
-        self.assertEqual((UI_DIR / "compression/compress.sh").read_text(),
-                         heredoc('cat > "$COMPRESSION_DIR/compress.sh" << \'EOF\'\n'))
-
-    def test_memory_hooks_match_generator(self):
-        template = heredoc(
-            'cat > "$MEMORY_DIR/hooks/${agent}-memory-hook.py" << \'PYEOF\'\n', "PYEOF")
-        for agent in AGENTS:
-            with self.subTest(agent=agent):
-                self.assertEqual(
-                    (UI_DIR / f"memory/hooks/{agent}-memory-hook.py").read_text(),
-                    template.replace("AGENT_PLACEHOLDER", agent))
+# Generated-file drift is covered by test_sync.py: setup.sh no longer embeds
+# copies of committed files, and per-agent hooks must equal their template render.
 
 
 class LauncherTests(TmpCase):
@@ -198,6 +171,7 @@ class MemoryHookTests(TmpCase):
         self.assertNotEqual(rows[0][0], "")
         self.assertIsNotNone(rows[0][1])
         self.assertIn("Deleted", self.hook("delete", "tkey", "session_context", ""))
+        self.hook("delete", "tkey", "session_context", "", status=1)
 
     def test_load_returns_empty_stored_value_like_memory_py(self):
         self.hook("save", "empty", "")

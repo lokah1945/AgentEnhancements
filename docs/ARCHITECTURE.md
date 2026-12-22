@@ -104,12 +104,15 @@ and skill-index schemas are unchanged.
    (see generated inventory) and the built-in capabilities. Non-fatal on
    failure; the
    committed registry remains a fallback.
-4. **setup_memory** - writes `memory/config.yaml`, `init-memory.sh` and the
-   per-agent memory hooks (Python, parameterized SQL + thin bash wrappers).
+4. **setup_memory** - verifies the committed `memory/config.yaml` and
+   `init-memory.sh`, and renders the per-agent memory hooks (Python,
+   parameterized SQL + thin bash wrappers) from the single committed
+   templates `memory/hooks/memory-hook.{py,sh}.template` (`AGENT_PLACEHOLDER`
+   token), atomically and only when content differs.
 5. **setup_compression** - locates headroom; when no release binary exists
    and cargo is available it builds it by default
    (`AGENT_ENHANCEMENTS_BUILD_HEADROOM=0` skips the build), otherwise it uses
-   the Python fallback, and writes the standalone wrapper.
+   the Python fallback, and verifies the committed standalone wrapper.
 6. **create_agent_configs** - merges hooks/prompts into each detected
    agent's own config (`~/.claude/settings.json`, `~/.codex/AGENTS.md`,
    ...). The four native adapters preserve user hooks, MCP servers, providers
@@ -126,12 +129,17 @@ and skill-index schemas are unchanged.
    making those skills auto-discoverable at
    runtime by every Agent Skills compatible harness. Ownership-safe and
    non-fatal.
-7. **create_launcher / create_skills_loader / create_memory_util /
-   create_compression_util** - (re)generate the utility scripts.
+7. **verify_launcher / verify_skills_loader / verify_memory_util /
+   verify_compression_util** - check that the committed utility scripts exist
+   and are executable (`chmod +x` when needed); a missing file fails setup
+   with a clear message.
 
-Every generated artifact is committed alongside the generator: the heredoc
-templates inside `setup.sh` and the committed files must stay byte-identical
-(enforced by `tests/test_sync.py`).
+The committed files are the single source of truth: `setup.sh` embeds no copy
+of `launch-agent.sh`, `scripts/{memory,compress,load-skills}.py`,
+`memory/{config.yaml,init-memory.sh}`, `compression/*`, `skills/README.md` or
+`prompts/universal-system-prompt.txt`. The only derived artifacts are the
+per-agent hooks, which must equal the render of the hook templates (edit the
+template, never a hook). Enforced by `tests/test_sync.py`.
 
 ### Unified index schema (`all-skills.json`)
 

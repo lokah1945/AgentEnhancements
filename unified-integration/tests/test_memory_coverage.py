@@ -377,13 +377,15 @@ class CliMainTests(_MemoryCase):
 
     def cli(self, *args):
         out = io.StringIO()
+        err = io.StringIO()
         code = 0
         with mock.patch.object(sys, "argv", ["memory.py", *args]), \
-                contextlib.redirect_stdout(out):
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 self.mod.main()
             except SystemExit as exc:
                 code = exc.code
+        self.last_stderr = err.getvalue()
         return code, out.getvalue()
 
     def test_no_arguments_prints_full_usage(self):
@@ -434,9 +436,13 @@ class CliMainTests(_MemoryCase):
 
     def test_delete_with_type(self):
         self.cli("codex", "save", "k", "v", "project_context")
-        self.assertEqual(self.cli("codex", "delete", "k"), (0, "Not found: k\n"))
+        # Deleting a missing key exits 1 with "Not found" on stderr (like load).
+        self.assertEqual(self.cli("codex", "delete", "k"), (1, ""))
+        self.assertEqual(self.last_stderr, "Not found: k\n")
         self.assertEqual(self.cli("codex", "delete", "k", "project_context"),
                          (0, "Deleted: k\n"))
+        self.assertEqual(self.cli("codex", "delete", "k", "project_context"), (1, ""))
+        self.assertEqual(self.last_stderr, "Not found: k\n")
 
     def test_list_default_and_filtered_output(self):
         self.cli("codex", "save", "a", "1")

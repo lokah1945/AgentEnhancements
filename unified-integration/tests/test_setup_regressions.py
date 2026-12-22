@@ -123,7 +123,8 @@ class MemoryCliTests(IsolatedTest):
     def test_delete_present_and_missing(self):
         self.cli("claude-code", "save", "k", "v")
         self.assertEqual(self.cli("claude-code", "delete", "k")[:2], (0, "Deleted: k\n"))
-        self.assertEqual(self.cli("claude-code", "delete", "k")[:2], (0, "Not found: k\n"))
+        # Missing key: exit 1, message on stderr (conventional CLI semantics).
+        self.assertEqual(self.cli("claude-code", "delete", "k"), (1, "", "Not found: k\n"))
 
     def test_non_positive_ttl_is_rejected_and_keeps_existing_record(self):
         """ttl 0 used to overwrite a live row with an expired one while

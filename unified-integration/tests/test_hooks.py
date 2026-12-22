@@ -120,7 +120,9 @@ class HookCliTests(unittest.TestCase):
                 self.assertEqual(self.hook(agent, "list", "absent", "proj"), ("", ""))
 
                 self.hook(agent, "delete", "report", "fact", "proj")
-                self.hook(agent, "delete", "report", "fact", "proj", status=1)
+                out, err = self.hook(agent, "delete", "report", "fact", "proj", status=1)
+                self.assertEqual(out, "")
+                self.assertEqual(err, "Not found: report\n")
                 self.assertEqual(
                     self.hook(agent, "load", "report", "note", "proj"),
                     ("different type\n", ""),

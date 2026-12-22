@@ -79,6 +79,84 @@ if [ "$AE_HAVE_GLOBSTAR" = 0 ]; then
     log_warn "bash ${BASH_VERSION:-?} lacks globstar (needs >= 4.0); nested system-prompt discovery is reduced. For full coverage install a newer bash (e.g. brew install bash)."
 fi
 
+# ---------------------------------------------------------------------------
+# Committed artifacts: single source of truth.
+#
+# Generated-looking files (scripts/memory.py, compress.py, load-skills.py,
+# launch-agent.sh, memory/*, compression/*, prompts/universal-system-prompt.txt,
+# skills/README.md) are COMMITTED and are the only source. setup.sh never
+# rewrites them from embedded copies (that dual source of truth once reverted a
+# fix); it only verifies they exist and are executable where required.
+#
+# The nine per-agent memory hooks are the one derived artifact: they are
+# rendered from memory/hooks/memory-hook.{py,sh}.template (AGENT_PLACEHOLDER
+# token). The rendered files are committed too, and are rewritten atomically
+# only when their content differs, so a second run is a no-op.
+# ---------------------------------------------------------------------------
+AE_MEMORY_HOOK_AGENTS=(claude-code codex copilot cursor gemini-cli hermes kiro opencode windsurf)
+
+# require_committed_file <path> [exec]: fail clearly when missing/unusable.
+require_committed_file() {
+    local path="$1" need_exec="${2:-}"
+    if [ ! -f "$path" ]; then
+        log_error "Required committed file is missing: $path (restore it with git checkout; setup does not regenerate it)"
+        return 1
+    fi
+    if [ "$need_exec" = "exec" ] && [ ! -x "$path" ]; then
+        if ! chmod +x "$path"; then
+            log_error "Required file is not executable and chmod +x failed: $path"
+            return 1
+        fi
+    fi
+}
+
+# render_memory_hook <agent> <py|sh>: template -> per-agent hook, atomically.
+render_memory_hook() {
+    local agent="$1" ext="$2"
+    local hooks_dir="$UNIFIED_DIR/memory/hooks"
+    local template="$hooks_dir/memory-hook.$ext.template"
+    local target="$hooks_dir/${agent}-memory-hook.$ext"
+    local tmp
+    case "$agent" in
+        ''|-*|*[!a-z0-9-]*)
+            log_error "Invalid agent name for memory hook: $agent"
+            return 1
+            ;;
+    esac
+    require_committed_file "$template" || return 1
+    tmp="$(mktemp "$hooks_dir/.${agent}-memory-hook.$ext.XXXXXX")" || {
+        log_error "Cannot create a temporary file in $hooks_dir"
+        return 1
+    }
+    if ! sed "s/AGENT_PLACEHOLDER/$agent/g" "$template" > "$tmp"; then
+        rm -f "$tmp"
+        log_error "Rendering $template for $agent failed"
+        return 1
+    fi
+    if [ -f "$target" ] && [ ! -L "$target" ] && cmp -s "$tmp" "$target"; then
+        rm -f "$tmp"
+    else
+        if ! chmod 755 "$tmp" || ! mv -f "$tmp" "$target"; then
+            rm -f "$tmp"
+            log_error "Could not write $target"
+            return 1
+        fi
+    fi
+    require_committed_file "$target" exec
+}
+
+# sync_memory_hooks: every known agent plus any detected one gets its hooks.
+sync_memory_hooks() {
+    local agent seen=" "
+    mkdir -p "$UNIFIED_DIR/memory/hooks"
+    for agent in "${AE_MEMORY_HOOK_AGENTS[@]}" ${AGENTS[@]+"${AGENTS[@]}"}; do
+        case "$seen" in *" $agent "*) continue ;; esac
+        seen="$seen$agent "
+        render_memory_hook "$agent" py || return 1
+        render_memory_hook "$agent" sh || return 1
+    done
+}
+
 # Detect which agents are available
 detect_agents() {
     log_info "Detecting available AI coding agents..."
@@ -299,62 +377,9 @@ setup_prompts() {
         esac
     done
 
-    # Create a universal prompt that works for all agents
-    cat > "$UNIFIED_DIR/prompts/universal-system-prompt.txt" << 'EOF'
-# Universal AI Coding Agent Enhancement Prompt
+    require_committed_file "$UNIFIED_DIR/prompts/universal-system-prompt.txt"
 
-You are an expert software engineer with access to a comprehensive toolkit of skills, memory, and context optimization.
-
-## Available Enhancements
-
-### 1. Skills Library (agentic-awesome-skills + ECC + Ponytail + Superpowers + replica-skill + anthropic-skills)
-- 3,000+ curated skills in SKILL.md format
-- Categories: Security, Architecture, Testing, Refactoring, Code Review, Documentation, DevOps, AI/ML, etc.
-- Native lifecycle integration: Claude Code, Codex, OpenCode 2; Hermes through its native profile plugin
-- Reference configs only: Cursor, Gemini CLI, Copilot, Windsurf, Kiro
-
-### 2. Persistent Memory (claude-mem)
-- Cross-session memory persistence
-- Remembers codebase patterns, decisions, preferences
-- Automatic session notes: Claude Code, Codex, OpenCode 2, Hermes (plugin hooks)
-- Manual `memory.py` commands: Cursor, Gemini CLI, Windsurf
-
-### 3. Context Compression (headroom)
-- 20% token reduction for coding tasks
-- 60-95% reduction for JSON/logs
-- Maintains answer quality
-
-### 4. System Prompts (system-prompts-and-models-of-ai-tools)
-- Optimized prompts for each specific agent
-- Model-specific configurations
-
-## Usage Guidelines
-
-1. **Auto-load relevant skills** based on task keywords
-2. **Persist important context** to memory after each session
-3. **Compress context** when approaching token limits
-4. **Use agent-specific prompts** for optimal performance
-
-## Skill Invocation
-
-When a task matches a skill's "When to Use" criteria:
-- Load the skill's SKILL.md
-- Follow its detailed guide
-- Apply its patterns and best practices
-
-## Memory Management
-
-- Store: Architecture decisions, code patterns, user preferences, project conventions
-- Retrieve: At session start, load relevant memories
-- Update: After significant decisions or pattern discoveries
-
-## Context Optimization
-
-- Use headroom compression for: Large file outputs, logs, JSON data, verbose tool results
-- Preserve: Core code, critical decisions, active context
-EOF
-
-    log_success "Universal system prompt created"
+    log_success "Universal system prompt verified"
 }
 
 # Parse YAML frontmatter from SKILL.md file
@@ -580,69 +605,7 @@ aggregate_skills() {
     ensure_registry_directory "$SKILLS_DIR/by-category"
     ensure_registry_directory "$SKILLS_DIR/by-agent"
 
-    # Create master skills index
-    cat > "$SKILLS_DIR/README.md" << 'EOF'
-# Unified Skills Registry
-
-This directory contains aggregated skills from multiple sources:
-
-1. **agentic-awesome-skills** - primary skill source
-2. **ECC** - Additional skills and commands
-3. **Ponytail** - Additional skills and hooks
-4. **Superpowers** - Additional skills
-5. **replica-skill** - app-cloning sub-skills
-6. **anthropic-skills** - official Anthropic skills (docx, pdf, pptx,
-   xlsx, skill-creator, mcp-builder, webapp-testing, claude-api, ...)
-7. **agency-agents** - AI-persona skills from The Agency (division bundles,
-   converted to Agent Skills format by scripts/convert_agency_agents.py)
-8. **task-observer** - vendored ambient skill-observation meta-skill
-   (rebelytics/one-skill-to-rule-them-all, CC-BY-4.0, pinned; root-layout
-   source: one skill bundle whose SKILL.md sits at the source root)
-
-Current counts are generated from the canonical index and catalogs in
-[the capability inventory](../../docs/CAPABILITY_COUNTS.md). The index below
-is the source of truth for the skills available in this installation.
-
-## Structure
-
-```text
-skills/
-├── by-category/
-│   ├── security/
-│   ├── architecture/
-│   ├── testing/
-│   ├── refactoring/
-│   ├── code-review/
-│   ├── documentation/
-│   ├── devops/
-│   ├── ai-ml/
-│   └── productivity/
-├── by-agent/
-│   ├── claude-code/
-│   ├── codex/
-│   ├── cursor/
-│   ├── gemini-cli/
-│   ├── opencode/
-│   ├── copilot/
-│   ├── windsurf/
-│   ├── kiro/
-│   └── hermes/
-└── all-skills.json
-```
-
-## Usage
-
-Skills are in SKILL.md format with frontmatter:
-
-- name, description, risk, source, date_added, author, tags, tools (compatible
-  agents)
-
-To use a skill, the agent should:
-
-1. Match task keywords to skill's "When to Use" section
-2. Load the skill's detailed guide
-3. Apply the skill's patterns and procedures
-EOF
+    require_committed_file "$SKILLS_DIR/README.md"
 
     # Create category directories
     CATEGORIES=("security" "architecture" "testing" "refactoring" "code-review" "documentation" "devops" "ai-ml" "productivity" "general")
@@ -1142,428 +1105,10 @@ setup_memory() {
     MEMORY_DIR="$UNIFIED_DIR/memory"
     mkdir -p "$MEMORY_DIR/hooks"
 
-    # Create memory configuration
-    cat > "$MEMORY_DIR/config.yaml" << 'EOF'
-# Unified Memory Configuration for AI Agents
-
-memory:
-  # Storage backend
-  backend: "sqlite"  # or "file", "redis"
-  path: "${AGENT_ENHANCEMENTS_BASE_DIR}/.agentenhancements/memory"
-
-  # Memory types
-  types:
-    - name: "project_context"
-      description: "Project-specific context, architecture decisions, conventions"
-      ttl_days: 365
-      scope: "project"
-
-    - name: "user_preferences"
-      description: "User coding style, preferences, common patterns"
-      ttl_days: 730
-      scope: "global"
-
-    - name: "code_patterns"
-      description: "Discovered code patterns, anti-patterns, best practices"
-      ttl_days: 365
-      scope: "project"
-
-    - name: "session_context"
-      description: "Current session context, active tasks, recent decisions"
-      ttl_days: 7
-      scope: "session"
-
-    - name: "skill_knowledge"
-      description: "Learned skill usage patterns, effectiveness"
-      ttl_days: 180
-      scope: "global"
-
-  # Agent-specific configurations
-  agents:
-    claude-code:
-      plugin_path: "${AGENT_ENHANCEMENTS_BASE_DIR}/claude-mem/.claude-plugin"
-      enabled: true
-
-    codex:
-      plugin_path: "${AGENT_ENHANCEMENTS_BASE_DIR}/claude-mem/.codex-plugin"
-      enabled: true
-
-    cursor:
-      plugin_path: "${AGENT_ENHANCEMENTS_BASE_DIR}/claude-mem/.cursor-plugin"
-      enabled: true
-
-    opencode:
-      plugin_path: "${AGENT_ENHANCEMENTS_BASE_DIR}/claude-mem/.opencode"
-      enabled: true
-
-    gemini-cli:
-      plugin_path: "${AGENT_ENHANCEMENTS_BASE_DIR}/claude-mem/.gemini"
-      enabled: true
-
-    windsurf:
-      plugin_path: "${AGENT_ENHANCEMENTS_BASE_DIR}/claude-mem/.windsurf"
-      enabled: true
-
-  # Auto-save triggers
-  auto_save:
-    - event: "task_complete"
-    - event: "decision_made"
-    - event: "pattern_discovered"
-    - event: "session_end"
-    - interval_minutes: 30
-
-  # Retrieval settings
-  retrieval:
-    max_results: 10
-    relevance_threshold: 0.7
-    include_metadata: true
-EOF
-
-    # Create memory initialization script
-    cat > "$MEMORY_DIR/init-memory.sh" << 'EOF'
-#!/bin/bash
-# Initialize agent memory system
-
-set -euo pipefail
-umask 077
-PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-MEMORY_ROOT="${AGENT_MEMORY_ROOT:-${AGENT_ENHANCEMENTS_STATE_DIR:-$PROJECT_ROOT/.agentenhancements}/memory}"
-if [ -L "$MEMORY_ROOT" ] || [ -L "$MEMORY_ROOT/memory.db" ]; then
-    echo "Refusing symlinked memory storage" >&2
-    exit 1
-fi
-mkdir -p "$MEMORY_ROOT"/{projects,global,sessions,skills}
-chmod 700 "$MEMORY_ROOT"
-if [ -e "$MEMORY_ROOT/memory.db" ]; then
-    chmod 600 "$MEMORY_ROOT/memory.db"
-fi
-
-# Create SQLite database for structured memory when the sqlite3 CLI is
-# available. Without it, the Python hooks create the same schema on first
-# use - report that honestly instead of claiming initialization (AE-16).
-if command -v sqlite3 &> /dev/null; then
-    sqlite3 "$MEMORY_ROOT/memory.db" << 'SQL'
-CREATE TABLE IF NOT EXISTS memories (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    agent TEXT NOT NULL,
-    project TEXT,
-    memory_type TEXT NOT NULL,
-    key TEXT NOT NULL,
-    value TEXT NOT NULL,
-    metadata TEXT,
-    embedding BLOB,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    expires_at TIMESTAMP,
-    UNIQUE(agent, project, memory_type, key)
-);
-
-CREATE INDEX IF NOT EXISTS idx_agent_project ON memories(agent, project);
-CREATE INDEX IF NOT EXISTS idx_type ON memories(memory_type);
-CREATE INDEX IF NOT EXISTS idx_expires ON memories(expires_at);
-SQL
-    chmod 600 "$MEMORY_ROOT/memory.db"
-    echo "Memory system initialized at $MEMORY_ROOT (schema created)"
-elif [ -f "$MEMORY_ROOT/memory.db" ]; then
-    echo "Memory storage ready at $MEMORY_ROOT (database exists; schema maintained by the Python hooks)"
-else
-    echo "Memory directories created at $MEMORY_ROOT; the SQLite database will be created by the Python hooks on first use (sqlite3 CLI not installed)"
-fi
-EOF
-    chmod +x "$MEMORY_DIR/init-memory.sh"
-
-    # Create agent-specific memory hook scripts using Python for safe SQL
-    for agent in ${AGENTS[@]+"${AGENTS[@]}"}; do
-        cat > "$MEMORY_DIR/hooks/${agent}-memory-hook.py" << 'PYEOF'
-#!/usr/bin/env python3
-"""
-Memory hook for AGENT_PLACEHOLDER
-This script is called by the agent to save/load memory
-Uses parameterized queries to prevent SQL injection
-"""
-
-import sqlite3
-import stat
-import sys
-import os
-import json
-from datetime import datetime, timezone
-
-AGENT = "AGENT_PLACEHOLDER"
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from project_paths import memory_root
-MEMORY_ROOT = str(memory_root())
-DB_PATH = os.path.join(MEMORY_ROOT, "memory.db")
-# Same CLI bounds as scripts/memory.py, which writes the same table: a TTL is
-# a positive number of days and a list limit a positive row count.
-TTL_DAYS_MAX = 36500
-LIST_LIMIT_MAX = 10000
-
-def _redactor():
-    """Resolve config once per listing call, not once per row and field."""
-    try:
-        from api_config import read_config, redact
-        config, _ = read_config()
-        return lambda text: redact(text, config)
-    except Exception:
-        return lambda text: text
-
-
-def _display(value: str, redactor) -> str:
-    text = redactor(value)
-    return text[:200] + "..." if len(text) > 200 else text
-
-
-def _metadata(value: str, redactor) -> dict:
-    """Parse metadata after redaction; never leak raw secret text."""
-    if not value:
-        return {}
-    try:
-        return json.loads(redactor(value))
-    except (TypeError, ValueError):
-        return {"redacted": True}
-
-def init_db():
-    if os.path.islink(DB_PATH):
-        raise OSError("Refusing symlinked memory database")
-    os.makedirs(MEMORY_ROOT, exist_ok=True, mode=0o700)
-    os.chmod(MEMORY_ROOT, 0o700)
-    os.makedirs(os.path.join(MEMORY_ROOT, "projects"), exist_ok=True)
-    descriptor = os.open(DB_PATH, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise OSError("Memory database must be a regular file")
-        os.fchmod(descriptor, 0o600)
-    finally:
-        os.close(descriptor)
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS memories (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                agent TEXT NOT NULL,
-                project TEXT,
-                memory_type TEXT NOT NULL,
-                key TEXT NOT NULL,
-                value TEXT NOT NULL,
-                metadata TEXT,
-                embedding BLOB,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                expires_at TIMESTAMP,
-                UNIQUE(agent, project, memory_type, key)
-            )
-        """)
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_agent_project ON memories(agent, project)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_type ON memories(memory_type)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_expires ON memories(expires_at)")
-
-def save_memory(key, value, memory_type="session_context", project=None, metadata=None, ttl_days=None):
-    if project is None:
-        project = os.path.realpath(os.getcwd())
-
-    # ttl_days None never expires; a non-positive value stores an already
-    # expired row (the same meaning as AgentMemory.save in memory.py).
-    expires_at = None
-    if ttl_days is not None:
-        from datetime import timedelta
-        try:
-            expiry = datetime.now(timezone.utc) + timedelta(days=ttl_days)
-        except OverflowError as error:
-            raise ValueError(f"ttl_days out of range: {ttl_days}") from error
-        # SQLite format ("YYYY-MM-DD HH:MM:SS") so that comparisons
-        # against datetime('now') work: the ISO "T" separator sorts
-        # after a space and broke timely expiry cleanup.
-        expires_at = expiry.strftime("%Y-%m-%d %H:%M:%S")
-
-    meta_json = json.dumps(metadata) if metadata else None
-
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("""
-            INSERT OR REPLACE INTO memories
-            (agent, project, memory_type, key, value, metadata, updated_at, expires_at)
-            VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?)
-        """, (AGENT, project, memory_type, key, value, meta_json, expires_at))
-
-def load_memory(key, memory_type="session_context", project=None):
-    if project is None:
-        project = os.path.realpath(os.getcwd())
-
-    with sqlite3.connect(DB_PATH) as conn:
-        cursor = conn.execute("""
-            SELECT value FROM memories
-            WHERE agent=? AND project=? AND memory_type=? AND key=?
-              AND (expires_at IS NULL OR expires_at > datetime('now'))
-            ORDER BY updated_at DESC LIMIT 1
-        """, (AGENT, project, memory_type, key))
-        row = cursor.fetchone()
-        return row[0] if row else None
-
-def list_memories(memory_type=None, project=None, limit=20):
-    if project is None:
-        project = os.path.realpath(os.getcwd())
-    redactor = _redactor()
-
-    with sqlite3.connect(DB_PATH) as conn:
-        if memory_type:
-            cursor = conn.execute("""
-                SELECT memory_type, key, value, metadata, updated_at
-                FROM memories
-                WHERE agent=? AND project=? AND memory_type=?
-                  AND (expires_at IS NULL OR expires_at > datetime('now'))
-                ORDER BY updated_at DESC LIMIT ?
-            """, (AGENT, project, memory_type, limit))
-        else:
-            cursor = conn.execute("""
-                SELECT memory_type, key, value, metadata, updated_at
-                FROM memories
-                WHERE agent=? AND project=?
-                  AND (expires_at IS NULL OR expires_at > datetime('now'))
-                ORDER BY updated_at DESC LIMIT ?
-            """, (AGENT, project, limit))
-
-        return [
-            {
-                "type": row[0],
-                "key": redactor(row[1]),
-                "value": _display(row[2], redactor),
-                "metadata": _metadata(row[3], redactor),
-                "updated": row[4]
-            }
-            for row in cursor.fetchall()
-        ]
-
-def delete_memory(key, memory_type="session_context", project=None):
-    if project is None:
-        project = os.path.realpath(os.getcwd())
-
-    with sqlite3.connect(DB_PATH) as conn:
-        cursor = conn.execute("""
-            DELETE FROM memories
-            WHERE agent=? AND project=? AND memory_type=? AND key=?
-        """, (AGENT, project, memory_type, key))
-        return cursor.rowcount > 0
-
-def cleanup_expired():
-    with sqlite3.connect(DB_PATH) as conn:
-        cursor = conn.execute("""
-            DELETE FROM memories
-            WHERE expires_at IS NOT NULL AND expires_at < datetime('now')
-        """)
-        return cursor.rowcount
-
-def _int_arg(raw, usage, lo, hi):
-    """Parse an integer CLI argument within [lo, hi], else print usage and exit 1."""
-    try:
-        value = int(raw)
-    except (ValueError, OverflowError):
-        value = None
-    if value is None or value < lo or value > hi:
-        print(usage)
-        sys.exit(1)
-    return value
-
-def main():
-    if len(sys.argv) < 2:
-        print("Usage: memory-hook.py <command> [args...]")
-        print("Commands: save <key> <value> [type] [project] [ttl_days]")
-        print("          load <key> [type] [project]")
-        print("          list [type] [project] [limit]")
-        print("          delete <key> [type] [project]")
-        print("          cleanup")
-        sys.exit(1)
-
-    init_db()
-    os.chmod(DB_PATH, 0o600)
-    command = sys.argv[1]
-
-    if command == "save":
-        if len(sys.argv) < 4:
-            print("Usage: memory-hook.py save <key> <value> [type] [project] [ttl_days]")
-            sys.exit(1)
-        key = sys.argv[2]
-        value = sys.argv[3]
-        mem_type = sys.argv[4] if len(sys.argv) > 4 else "session_context"
-        # An empty project placeholder ("") means "default project", not project ''.
-        project = (sys.argv[5] if len(sys.argv) > 5 else None) or None
-        ttl = _int_arg(
-            sys.argv[6],
-            "Usage: memory-hook.py save <key> <value> [type] [project] [ttl_days]\n"
-            f"ttl_days must be an integer from 1 to {TTL_DAYS_MAX}",
-            1, TTL_DAYS_MAX,
-        ) if len(sys.argv) > 6 else None
-        save_memory(key, value, mem_type, project, ttl_days=ttl)
-        print(f"Saved: {key} ({mem_type})")
-
-    elif command == "load":
-        if len(sys.argv) < 3:
-            print("Usage: memory-hook.py load <key> [type] [project]")
-            sys.exit(1)
-        key = sys.argv[2]
-        mem_type = sys.argv[3] if len(sys.argv) > 3 else "session_context"
-        project = (sys.argv[4] if len(sys.argv) > 4 else None) or None
-        value = load_memory(key, mem_type, project)
-        if value is not None:
-            print(value)
-        else:
-            print(f"Memory not found: {key}", file=sys.stderr)
-            sys.exit(1)
-
-    elif command == "list":
-        mem_type = sys.argv[2] if len(sys.argv) > 2 else None
-        project = (sys.argv[3] if len(sys.argv) > 3 else None) or None
-        limit = _int_arg(
-            sys.argv[4],
-            "Usage: memory-hook.py list [type] [project] [limit]\n"
-            f"limit must be an integer from 1 to {LIST_LIMIT_MAX}",
-            1, LIST_LIMIT_MAX,
-        ) if len(sys.argv) > 4 else 20
-        memories = list_memories(mem_type, project, limit)
-        for m in memories:
-            print(f"[{m['type']}] {m['key']}: {m['value']} (updated: {m['updated']})")
-
-    elif command == "delete":
-        if len(sys.argv) < 3:
-            print("Usage: memory-hook.py delete <key> [type] [project]")
-            sys.exit(1)
-        key = sys.argv[2]
-        mem_type = sys.argv[3] if len(sys.argv) > 3 else "session_context"
-        project = (sys.argv[4] if len(sys.argv) > 4 else None) or None
-        if delete_memory(key, mem_type, project):
-            print(f"Deleted: {key}")
-        else:
-            print(f"Not found: {key}")
-            sys.exit(1)
-
-    elif command == "cleanup":
-        count = cleanup_expired()
-        print(f"Cleaned up {count} expired memories")
-
-    else:
-        print(f"Unknown command: {command}")
-        sys.exit(1)
-
-if __name__ == "__main__":
-    main()
-PYEOF
-        # Portable in-place substitution (BSD/macOS sed requires a suffix for -i).
-        sed "s/AGENT_PLACEHOLDER/$agent/g" "$MEMORY_DIR/hooks/${agent}-memory-hook.py" > "$MEMORY_DIR/hooks/${agent}-memory-hook.py.partial"
-        mv "$MEMORY_DIR/hooks/${agent}-memory-hook.py.partial" "$MEMORY_DIR/hooks/${agent}-memory-hook.py"
-        chmod +x "$MEMORY_DIR/hooks/${agent}-memory-hook.py"
-
-        # Also create a bash wrapper for backward compatibility
-        cat > "$MEMORY_DIR/hooks/${agent}-memory-hook.sh" << 'SHEOF'
-#!/bin/bash
-# Bash wrapper for memory hook - delegates to Python script
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-AGENT="AGENT_PLACEHOLDER"
-exec python3 "$SCRIPT_DIR/${AGENT}-memory-hook.py" "$@"
-SHEOF
-        # Portable in-place substitution (BSD/macOS sed requires a suffix for -i).
-        sed "s/AGENT_PLACEHOLDER/$agent/g" "$MEMORY_DIR/hooks/${agent}-memory-hook.sh" > "$MEMORY_DIR/hooks/${agent}-memory-hook.sh.partial"
-        mv "$MEMORY_DIR/hooks/${agent}-memory-hook.sh.partial" "$MEMORY_DIR/hooks/${agent}-memory-hook.sh"
-        chmod +x "$MEMORY_DIR/hooks/${agent}-memory-hook.sh"
-    done
+    # Committed files are the single source of truth; setup only verifies them.
+    require_committed_file "$MEMORY_DIR/config.yaml"
+    require_committed_file "$MEMORY_DIR/init-memory.sh" exec
+    sync_memory_hooks
 
     log_success "Memory system configured"
 }
@@ -1604,103 +1149,8 @@ setup_compression() {
         HEADROOM_CMD=""
     fi
 
-    # Create compression configuration
-    cat > "$COMPRESSION_DIR/config.yaml" << 'EOF'
-# Context Compression Configuration
-
-compression:
-  # Engine: headroom, native, or none
-  engine: "headroom"
-
-  # Headroom settings
-  headroom:
-    binary_path: "${HEADROOM_BIN:-headroom}"
-    # Compression modes
-    modes:
-      code: "smart"        # Preserve code structure, compress comments/whitespace
-      logs: "aggressive"   # High compression for logs
-      json: "schema"       # Use JSON schema for compression
-      markdown: "semantic" # Preserve semantic structure
-      generic: "balanced"  # Balanced compression
-
-    # Token budgets
-    budgets:
-      default: 8000
-      coding_task: 12000
-      code_review: 15000
-      debugging: 10000
-
-    # Thresholds
-    trigger_at_percent: 0.75  # Compress when 75% of budget used
-    target_percent: 0.5       # Target 50% after compression
-
-  # Fallback native compression (if headroom unavailable)
-  native:
-    enabled: true
-    algorithms:
-      - "deduplicate"
-      - "summarize_logs"
-      - "compress_json"
-      - "trim_whitespace"
-      - "extract_key_code"
-
-  # Agent-specific settings
-  agents:
-    claude-code:
-      enabled: true
-      budget: 200000  # Claude's large context
-    codex:
-      enabled: true
-      budget: 128000
-    cursor:
-      enabled: true
-      budget: 128000
-    opencode:
-      enabled: true
-      budget: 100000
-    gemini-cli:
-      enabled: true
-      budget: 1000000  # Gemini's huge context
-    windsurf:
-      enabled: true
-      budget: 128000
-    copilot:
-      enabled: true
-      budget: 32000
-    kiro:
-      enabled: true
-      budget: 128000
-EOF
-
-    # Create compression wrapper script
-    cat > "$COMPRESSION_DIR/compress.sh" << 'EOF'
-#!/bin/bash
-# Universal context compression wrapper; consumes stdin exactly once.
-set -euo pipefail
-# Resolve symlinks to this script (portable loop: BSD readlink has no -f).
-_ae_src="${BASH_SOURCE[0]}"
-while [ -L "$_ae_src" ]; do
-    _ae_dir="$(cd -P "$(dirname "$_ae_src")" && pwd)"
-    _ae_src="$(readlink "$_ae_src")"
-    case "$_ae_src" in
-        /*) ;;
-        *) _ae_src="$_ae_dir/$_ae_src" ;;
-    esac
-done
-SCRIPT_DIR="$(cd "$(dirname "$_ae_src")" && pwd)"
-unset _ae_src _ae_dir
-UNIFIED_DIR="$(dirname "$SCRIPT_DIR")"
-INPUT="${1:-/dev/stdin}"
-MODE="${2:-auto}"
-AGENT="${3:-claude-code}"
-case "$MODE" in
-    auto|code|logs|json|markdown|generic) ;;
-    *) printf 'Unknown mode: %s\n' "$MODE" >&2; exit 2 ;;
-esac
-if [ "$INPUT" = "-" ]; then INPUT=/dev/stdin; fi
-exec python3 "$UNIFIED_DIR/scripts/compress.py" "$MODE" "$AGENT" < "$INPUT"
-EOF
-    chmod +x "$COMPRESSION_DIR/compress.sh"
+    require_committed_file "$COMPRESSION_DIR/config.yaml"
+    require_committed_file "$COMPRESSION_DIR/compress.sh" exec
 
     log_success "Context compression configured"
 }
@@ -2190,152 +1640,11 @@ compression:
     log_success "Kiro configuration merged"
 }
 
-# Create universal launcher script
-create_launcher() {
-    log_info "Creating universal launcher..."
+# Verify the committed universal launcher script
+verify_launcher() {
+    log_info "Verifying universal launcher..."
 
-    cat > "$UNIFIED_DIR/launch-agent.sh" << 'EOF'
-#!/bin/bash
-# Universal AI Agent Launcher with Enhancements
-
-set -euo pipefail
-
-AGENT="${1:-claude-code}"
-if [ $# -gt 0 ]; then
-    shift
-fi
-
-# Resolve installation paths from this script's location; environment
-# variables take precedence.
-# The link /usr/local/bin/agent-enhanced -> launch-agent.sh must resolve to the
-# real script directory (portable loop: BSD readlink has no -f).
-_ae_src="${BASH_SOURCE[0]}"
-while [ -L "$_ae_src" ]; do
-    _ae_dir="$(cd -P "$(dirname "$_ae_src")" && pwd)"
-    _ae_src="$(readlink "$_ae_src")"
-    case "$_ae_src" in
-        /*) ;;
-        *) _ae_src="$_ae_dir/$_ae_src" ;;
-    esac
-done
-UNIFIED_DIR="${AGENT_ENHANCEMENTS_UNIFIED_DIR:-$(cd "$(dirname "$_ae_src")" && pwd)}"
-unset _ae_src _ae_dir
-BASE_DIR="${AGENT_ENHANCEMENTS_BASE_DIR:-$(dirname "$UNIFIED_DIR")}"
-# Get isolated AE state environment from project_paths.py.
-# Fail if project_paths.py reports an invalid state directory (relative, symlinked, etc.).
-# stdout (the export lines) and stderr (errors/warnings) are kept apart: only
-# stdout of a successful run is ever eval'd.
-state_err_file="$(mktemp "${TMPDIR:-/tmp}/ae-launch-paths.XXXXXX" 2>/dev/null)" || state_err_file=/dev/null
-state_env=""
-if state_env="$(python3 "$UNIFIED_DIR/scripts/project_paths.py" shell 2>"$state_err_file")"; then
-    if [ -s "$state_err_file" ]; then cat "$state_err_file" >&2; fi
-    [ "$state_err_file" = /dev/null ] || rm -f "$state_err_file"
-    eval "$state_env"
-else
-    state_err="$(cat "$state_err_file" 2>/dev/null || true)"
-    [ "$state_err_file" = /dev/null ] || rm -f "$state_err_file"
-    state_env=""
-    # Check if the error is about invalid state directory
-    if echo "$state_err" | grep -q -E "(must be absolute|symlinked AE state directory|AE installation requires)"; then
-        echo "Error: AE state environment unavailable - $state_err" >&2
-        exit 1
-    fi
-    # Other errors (e.g., missing project_paths.py) fall back to minimal local env
-    echo "Warning: project_paths.py unavailable, using minimal local environment" >&2
-    # Minimal fallback environment (matches project_paths.py defaults)
-    export AGENT_ENHANCEMENTS_STATE_DIR="${AGENT_ENHANCEMENTS_STATE_DIR:-$BASE_DIR/.agentenhancements}"
-    export AGENT_MEMORY_ROOT="${AGENT_MEMORY_ROOT:-$BASE_DIR/.agentenhancements/memory}"
-    export AGENT_ENHANCEMENTS_API_FILE="${AGENT_ENHANCEMENTS_API_FILE:-$BASE_DIR/ui.api.json}"
-    export TASK_OBSERVER_WORKSPACE="${TASK_OBSERVER_WORKSPACE:-$BASE_DIR/.agentenhancements/memory/task-observer}"
-    export HEADROOM_BIN="${HEADROOM_BIN:-$BASE_DIR/headroom/target/release/headroom}"
-    export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$BASE_DIR/.agentenhancements/cache}"
-    export UV_CACHE_DIR="${UV_CACHE_DIR:-$BASE_DIR/.agentenhancements/cache/uv}"
-    export PIP_CACHE_DIR="${PIP_CACHE_DIR:-$BASE_DIR/.agentenhancements/cache/pip}"
-    export TIKTOKEN_CACHE_DIR="${TIKTOKEN_CACHE_DIR:-$BASE_DIR/.agentenhancements/cache/tiktoken}"
-    export HF_HOME="${HF_HOME:-$BASE_DIR/.agentenhancements/cache/huggingface}"
-    export TORCH_HOME="${TORCH_HOME:-$BASE_DIR/.agentenhancements/cache/torch}"
-    export npm_config_cache="${npm_config_cache:-$BASE_DIR/.agentenhancements/cache/npm}"
-    export CARGO_HOME="${CARGO_HOME:-$BASE_DIR/.agentenhancements/cache/cargo}"
-    export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$BASE_DIR/headroom/target}"
-    export PUPPETEER_CACHE_DIR="${PUPPETEER_CACHE_DIR:-$BASE_DIR/.agentenhancements/cache/puppeteer}"
-    export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$BASE_DIR/.agentenhancements/cache/playwright}"
-    export PYTHONPYCACHEPREFIX="${PYTHONPYCACHEPREFIX:-}"
-    export TMPDIR="${TMPDIR:-$BASE_DIR/.agentenhancements/cache/tmp}"
-    export TMP="${TMP:-$BASE_DIR/.agentenhancements/cache/tmp}"
-    export TEMP="${TEMP:-$BASE_DIR/.agentenhancements/cache/tmp}"
-fi
-
-# Validate agent by checking if binary exists in PATH (dynamic detection).
-# This matches the 9 agents handled in the case statement below.
-agent_binary() {
-    case "$1" in
-        claude-code) echo "claude" ;;
-        codex)       echo "codex" ;;
-        opencode)    echo "opencode" ;;
-        cursor)      echo "cursor" ;;
-        gemini-cli)  echo "gemini" ;;
-        hermes)      echo "hermes" ;;
-        windsurf)    echo "windsurf" ;;
-        copilot)     echo "gh" ;;  # gh copilot extension
-        kiro)        echo "kiro" ;;
-        *)           echo "" ;;
-    esac
-}
-
-binary=$(agent_binary "$AGENT")
-if [ -z "$binary" ]; then
-    echo "Unknown agent: $AGENT"
-    echo "Supported agents: claude-code, codex, opencode, cursor, gemini-cli, hermes, windsurf, copilot, kiro"
-    exit 1
-fi
-
-# Special check for copilot: needs gh + copilot extension
-if [ "$AGENT" = "copilot" ]; then
-    if ! command -v gh &> /dev/null || ! gh extension list 2>/dev/null | grep -q copilot; then
-        echo "Agent 'copilot' not available: requires 'gh' CLI with copilot extension"
-        echo "Run: gh extension install github/gh-copilot"
-        exit 1
-    fi
-elif ! command -v "$binary" &> /dev/null; then
-    echo "Agent '$AGENT' not found in PATH (binary: $binary)"
-    echo "Run $UNIFIED_DIR/setup.sh to (re)detect installed agents, or install $binary first."
-    echo "Usage: $0 <agent> [args...]"
-    exit 1
-fi
-
-# Initialize memory
-if [ -x "$UNIFIED_DIR/memory/init-memory.sh" ]; then
-    # Status lines go to stderr so JSON/piped agent output stays clean.
-    "$UNIFIED_DIR/memory/init-memory.sh" >&2
-else
-    echo "Warning: memory initializer not found at $UNIFIED_DIR/memory/init-memory.sh" >&2
-fi
-
-# Set environment variables (AGENT_MEMORY_ROOT already set by project_paths.py)
-export AGENT_SKILLS_DIR="$UNIFIED_DIR/skills"
-export AGENT_COMPRESSION_CONFIG="$UNIFIED_DIR/compression/config.yaml"
-export AGENT_PROMPTS_DIR="$UNIFIED_DIR/prompts"
-export AGENT_ENHANCEMENTS_BASE_DIR="$BASE_DIR"
-export AGENT_ENHANCEMENTS_UNIFIED_DIR="$UNIFIED_DIR"
-
-# Launch agent with enhancements
-case "$AGENT" in
-    claude-code) exec claude "$@" ;;
-    codex)       exec codex "$@" ;;
-    opencode)    exec opencode "$@" ;;
-    cursor)      exec cursor "$@" ;;
-    gemini-cli)  exec gemini "$@" ;;
-    hermes) exec "$AGENT" "$@" ;;
-    windsurf)    exec windsurf "$@" ;;
-    copilot)     exec gh copilot "$@" ;;
-    kiro)        exec kiro "$@" ;;
-    *)
-        echo "Unknown agent: $AGENT"
-        exit 1
-        ;;
-esac
-EOF
-    chmod +x "$UNIFIED_DIR/launch-agent.sh"
+    require_committed_file "$UNIFIED_DIR/launch-agent.sh" exec
 
     # Audit AE-18: writing outside $HOME must be opt-in. A silent
     # /usr/local/bin symlink surprised users (and quietly no-ops when the
@@ -2350,577 +1659,34 @@ EOF
         log_info "Launcher: $UNIFIED_DIR/launch-agent.sh (set INSTALL_SYSTEM_LAUNCHER=1 to also link /usr/local/bin/agent-enhanced)"
     fi
 
-    log_success "Universal launcher created at $UNIFIED_DIR/launch-agent.sh"
+    log_success "Universal launcher ready at $UNIFIED_DIR/launch-agent.sh"
 }
 
-# Create skills loader utility
-create_skills_loader() {
-    log_info "Creating skills loader utility..."
+# Verify the committed skills loader utility
+verify_skills_loader() {
+    log_info "Verifying skills loader utility..."
 
-    cat > "$UNIFIED_DIR/scripts/load-skills.py" << 'EOF'
-#!/usr/bin/env python3
-"""
-Universal Skills Loader for AI Coding Agents
-Loads and matches skills from all sources based on task context
-"""
+    require_committed_file "$UNIFIED_DIR/scripts/load-skills.py" exec
 
-import json
-import os
-import re
-import sys
-from pathlib import Path
-from typing import List, Dict, Any, Optional
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from registry import DEFAULT_NATIVE_SOURCES, rank_entries
-
-SKILLS_DIR = Path(os.environ.get(
-    "AGENT_SKILLS_DIR",
-    str(Path(__file__).resolve().parent.parent / "skills"),
-))
-
-AGENT_ALIASES = {"claude": "claude-code", "claude-code": "claude-code",
-                 "codex-cli": "codex", "codex": "codex", "gemini": "gemini-cli",
-                 "gemini-cli": "gemini-cli", "opencode": "opencode",
-                 "cursor": "cursor", "windsurf": "windsurf", "copilot": "copilot", "kiro": "kiro",
-                 "hermes": "hermes"}
-
-# Frontmatter: a bare "---" opening line, then everything up to the first
-# line that is itself a bare "---" fence. A "---" inside a value or an
-# indented block is content, not a fence.
-FRONTMATTER_RE = re.compile(
-    r"\A---[ \t]*\r?\n(.*?)^---[ \t]*\r?$(.*)\Z", re.DOTALL | re.MULTILINE
-)
-
-class SkillsLoader:
-    def __init__(self, agent: str = "claude-code"):
-        self.agent = AGENT_ALIASES.get(agent.casefold(), agent.casefold())
-        self.skills_index = self._load_index()
-
-    def _load_index(self) -> Dict:
-        """Load the aggregated skills index"""
-        index_file = SKILLS_DIR / "all-skills.json"
-        if index_file.exists():
-            with open(index_file) as f:
-                return json.load(f)
-        return {"skills": []}
-
-    def find_skills(self, task_description: str, max_results: int = 5) -> List[Dict]:
-        """Use registry relevance/abstention after filtering host compatibility."""
-        candidates = []
-        for skill in self.skills_index.get("skills", []):
-            tools = skill.get("tools") or []
-            compatible = {AGENT_ALIASES[t.casefold()] for t in tools if t.casefold() in AGENT_ALIASES}
-            # Some sources use tools for prerequisites (python, git, etc.),
-            # or say "Agent Skills". Those are not incompatible agent names.
-            if compatible and self.agent not in compatible:
-                continue
-            candidates.append({
-                **skill, "type": "skill", "_skill": skill,
-                "natively_linked_by_default": skill.get("source") in DEFAULT_NATIVE_SOURCES,
-            })
-        # Return the original skill records: ranking metadata stays internal.
-        return [entry["_skill"] for _, entry in
-                rank_entries(candidates, task_description, limit=max_results)]
-
-    def skill_path(self, skill_name: str) -> Optional[Path]:
-        """Resolve either supported layout while preventing path traversal."""
-        if not skill_name or Path(skill_name).name != skill_name or skill_name in {".", ".."}:
-            return None
-        root = SKILLS_DIR.resolve()
-        categories = SKILLS_DIR / "by-category"
-        directories = sorted(categories.iterdir()) if categories.is_dir() else []
-        directories.append(SKILLS_DIR / "by-agent" / self.agent)
-        for directory in directories:
-            for candidate in (directory / skill_name / "SKILL.md", directory / f"{skill_name}.md"):
-                if candidate.is_file() and candidate.resolve().is_relative_to(root):
-                    return candidate
-        return None
-
-    def load_skill(self, skill_name: str) -> Dict:
-        """Load a specific skill by name.
-
-        Supports both on-disk layouts produced by this project:
-        - directory skills: by-category/<category>/<name>/SKILL.md
-        - flat skills:      by-category/<category>/<name>.md
-        """
-        candidate = self.skill_path(skill_name)
-        return self._parse_skill(candidate) if candidate else {}
-
-    def _parse_skill(self, skill_file: Path) -> Dict:
-        """Parse SKILL.md file"""
-        content = skill_file.read_text()
-        # Parse frontmatter
-        match = FRONTMATTER_RE.match(content)
-        if match:
-            try:
-                import yaml
-                frontmatter = yaml.safe_load(match.group(1))
-            except ImportError:
-                print(
-                    "Warning: PyYAML is not installed; returning raw skill content",
-                    file=sys.stderr,
-                )
-                return {"raw": content, "file": str(skill_file)}
-            body = match.group(2).strip()
-            return {"frontmatter": frontmatter, "body": body, "file": str(skill_file)}
-        return {"raw": content, "file": str(skill_file)}
-
-
-def main():
-    if len(sys.argv) < 3 or not sys.argv[2:]:
-        print("Usage: load-skills.py <agent> <task_description>")
-        sys.exit(1)
-
-    agent = sys.argv[1]
-    task = " ".join(sys.argv[2:])
-
-    loader = SkillsLoader(agent)
-    skills = loader.find_skills(task)
-
-    for skill in skills:
-        print(f"Skill: {skill.get('name', 'Unknown')}")
-        print(f"  Description: {skill.get('description', 'N/A')}")
-        print(f"  Tags: {', '.join(skill.get('tags', []))}")
-        print()
-
-if __name__ == "__main__":
-    main()
-EOF
-    chmod +x "$UNIFIED_DIR/scripts/load-skills.py"
-
-    log_success "Skills loader created"
+    log_success "Skills loader verified"
 }
 
-# Create memory utility
-create_memory_util() {
-    log_info "Creating memory utility..."
+# Verify the committed memory utility
+verify_memory_util() {
+    log_info "Verifying memory utility..."
 
-    cat > "$UNIFIED_DIR/scripts/memory.py" << 'EOF'
-#!/usr/bin/env python3
-"""
-Universal Memory Utility for AI Coding Agents
-Manages persistent memory across sessions and agents
-"""
+    require_committed_file "$UNIFIED_DIR/scripts/memory.py" exec
 
-import sqlite3
-import json
-import os
-import stat
-import sys
-from pathlib import Path
-from typing import Callable, Optional, List, Dict, Any
-from datetime import datetime, timezone
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from project_paths import memory_root
-
-MEMORY_ROOT = memory_root()
-DB_PATH = MEMORY_ROOT / "memory.db"
-LIST_VALUE_LIMIT = 200
-# CLI bounds. A TTL must be a positive number of days: 0 or less would
-# overwrite a live row with an already-expired one (the memory hooks used to
-# read 0 as "never expire"), and very large values overflow datetime.
-TTL_DAYS_MAX = 36500
-LIST_LIMIT_MAX = 10000
-
-
-def _redactor() -> Callable[[str], str]:
-    """Return the shared credential redactor, or identity when unavailable.
-
-    Imported lazily so memory.py keeps working as a standalone utility.
-    """
-    try:
-        from api_config import read_config, redact
-        config, _ = read_config()
-    except Exception:  # noqa: BLE001 - redaction is best effort here
-        return lambda text: text
-    return lambda text: redact(text, config)
-
-
-class AgentMemory:
-    def __init__(self, agent: str, project: Optional[str] = None):
-        self.agent = agent
-        self.project = project or str(Path.cwd().resolve())
-        self._init_db()
-
-    def _init_db(self):
-        """Initialize database"""
-        MEMORY_ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
-        MEMORY_ROOT.chmod(0o700)
-        # Claim a private regular file before SQLite opens it. A pre-existing
-        # symlink must never redirect schema/data writes or chmod to another
-        # database, and a permissive umask must not expose a new database.
-        descriptor = os.open(
-            DB_PATH, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600
-        )
-        try:
-            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-                raise OSError("memory database must be a regular file")
-            os.fchmod(descriptor, 0o600)
-        finally:
-            os.close(descriptor)
-        with sqlite3.connect(DB_PATH) as conn:
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS memories (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    agent TEXT NOT NULL,
-                    project TEXT,
-                    memory_type TEXT NOT NULL,
-                    key TEXT NOT NULL,
-                    value TEXT NOT NULL,
-                    metadata TEXT,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    expires_at TIMESTAMP,
-                    UNIQUE(agent, project, memory_type, key)
-                )
-            """)
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_agent_project ON memories(agent, project)")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_type ON memories(memory_type)")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_expires ON memories(expires_at)")
-        DB_PATH.chmod(0o600)
-
-    def save(self, key: str, value: str, memory_type: str = "session_context",
-             metadata: Optional[Dict] = None, ttl_days: Optional[int] = None) -> None:
-        """Save a memory.
-
-        ttl_days None never expires; must be positive integer (1-36500).
-        Raises ValueError for non-positive or out-of-range values.
-        """
-        expires_at = None
-        if ttl_days is not None:
-            if ttl_days <= 0:
-                raise ValueError(f"ttl_days must be positive, got {ttl_days}")
-            if ttl_days > TTL_DAYS_MAX:
-                raise ValueError(f"ttl_days exceeds maximum {TTL_DAYS_MAX}, got {ttl_days}")
-            from datetime import timedelta
-            try:
-                expiry = datetime.now(timezone.utc) + timedelta(days=ttl_days)
-            except OverflowError as error:
-                raise ValueError(f"ttl_days out of range: {ttl_days}") from error
-            # SQLite format ("YYYY-MM-DD HH:MM:SS") so that comparisons
-            # against datetime('now') work: the ISO "T" separator sorts
-            # after a space and broke timely expiry cleanup.
-            expires_at = expiry.strftime("%Y-%m-%d %H:%M:%S")
-
-        meta_json = json.dumps(metadata) if metadata else None
-
-        with sqlite3.connect(DB_PATH) as conn:
-            conn.execute("""
-                INSERT OR REPLACE INTO memories
-                (agent, project, memory_type, key, value, metadata, updated_at, expires_at)
-                VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?)
-            """, (self.agent, self.project, memory_type, key, value, meta_json, expires_at))
-
-    def load(self, key: str, memory_type: str = "session_context") -> Optional[str]:
-        """Load a memory"""
-        with sqlite3.connect(DB_PATH) as conn:
-            cursor = conn.execute("""
-                SELECT value FROM memories
-                WHERE agent=? AND project=? AND memory_type=? AND key=?
-                  AND (expires_at IS NULL OR expires_at > datetime('now'))
-                ORDER BY updated_at DESC LIMIT 1
-            """, (self.agent, self.project, memory_type, key))
-            row = cursor.fetchone()
-            return row[0] if row else None
-
-    def list(self, memory_type: Optional[str] = None, limit: int = 20) -> List[Dict]:
-        """List memories"""
-        with sqlite3.connect(DB_PATH) as conn:
-            if memory_type:
-                cursor = conn.execute("""
-                    SELECT memory_type, key, value, metadata, updated_at
-                    FROM memories
-                    WHERE agent=? AND project=? AND memory_type=?
-                      AND (expires_at IS NULL OR expires_at > datetime('now'))
-                    ORDER BY updated_at DESC LIMIT ?
-                """, (self.agent, self.project, memory_type, limit))
-            else:
-                cursor = conn.execute("""
-                    SELECT memory_type, key, value, metadata, updated_at
-                    FROM memories
-                    WHERE agent=? AND project=?
-                      AND (expires_at IS NULL OR expires_at > datetime('now'))
-                    ORDER BY updated_at DESC LIMIT ?
-                """, (self.agent, self.project, limit))
-
-            rows = cursor.fetchall()
-
-        # Redact the full value before truncating it: a credential that
-        # straddles the cut would otherwise survive as an unmatched prefix.
-        redact = _redactor()
-        memories = []
-        for row in rows:
-            value = redact(row[2])
-            if len(value) > LIST_VALUE_LIMIT:
-                value = value[:LIST_VALUE_LIMIT] + "..."
-            metadata = {}
-            if row[3]:
-                try:
-                    metadata = json.loads(redact(row[3]))
-                except (TypeError, ValueError):
-                    metadata = {"redacted": True}
-            memories.append({
-                "type": row[0],
-                "key": redact(row[1]),
-                "value": value,
-                "metadata": metadata,
-                "updated": row[4]
-            })
-        return memories
-
-    def delete(self, key: str, memory_type: str = "session_context") -> bool:
-        """Delete a memory"""
-        with sqlite3.connect(DB_PATH) as conn:
-            cursor = conn.execute("""
-                DELETE FROM memories
-                WHERE agent=? AND project=? AND memory_type=? AND key=?
-            """, (self.agent, self.project, memory_type, key))
-            return cursor.rowcount > 0
-
-    def cleanup_expired(self) -> int:
-        """Remove expired memories"""
-        with sqlite3.connect(DB_PATH) as conn:
-            cursor = conn.execute("""
-                DELETE FROM memories
-                WHERE expires_at IS NOT NULL AND expires_at < datetime('now')
-            """)
-            return cursor.rowcount
-
-
-def _int_arg(raw: str, usage: str, lo: Optional[int] = None,
-             hi: Optional[int] = None) -> int:
-    """Parse an integer CLI argument within [lo, hi].
-
-    Prints the usage text and exits 1 on a non-integer or out-of-range value.
-    """
-    try:
-        value = int(raw)
-    except (ValueError, OverflowError):
-        value = None
-    if value is None or (lo is not None and value < lo) or (hi is not None and value > hi):
-        print(usage)
-        sys.exit(1)
-    return value
-
-
-def main():
-    if len(sys.argv) < 3:
-        print("Usage: memory.py <agent> <command> [args...]")
-        print("Commands: save <key> <value> [type] [ttl_days]")
-        print("          load <key> [type]")
-        print("          list [type] [limit]")
-        print("          delete <key> [type]")
-        print("          cleanup")
-        sys.exit(1)
-
-    agent = sys.argv[1]
-    command = sys.argv[2]
-
-    memory = AgentMemory(agent)
-
-    if command == "save":
-        if len(sys.argv) < 5:
-            print("Usage: memory.py <agent> save <key> <value> [type] [ttl_days]")
-            sys.exit(1)
-        key = sys.argv[3]
-        value = sys.argv[4]
-        mem_type = sys.argv[5] if len(sys.argv) > 5 else "session_context"
-        ttl = _int_arg(
-            sys.argv[6],
-            "Usage: memory.py <agent> save <key> <value> [type] [ttl_days]\n"
-            f"ttl_days must be an integer from 1 to {TTL_DAYS_MAX}",
-            lo=1, hi=TTL_DAYS_MAX,
-        ) if len(sys.argv) > 6 else None
-        memory.save(key, value, mem_type, ttl_days=ttl)
-        print(f"Saved: {key} ({mem_type})")
-
-    elif command == "load":
-        if len(sys.argv) < 4:
-            print("Usage: memory.py <agent> load <key> [type]")
-            sys.exit(1)
-        key = sys.argv[3]
-        mem_type = sys.argv[4] if len(sys.argv) > 4 else "session_context"
-        value = memory.load(key, mem_type)
-        if value is not None:
-            print(value)
-        else:
-            print(f"Memory not found: {key}")
-            sys.exit(1)
-
-    elif command == "list":
-        mem_type = sys.argv[3] if len(sys.argv) > 3 else None
-        limit = _int_arg(
-            sys.argv[4],
-            "Usage: memory.py <agent> list [type] [limit]\n"
-            f"limit must be an integer from 1 to {LIST_LIMIT_MAX}",
-            lo=1, hi=LIST_LIMIT_MAX,
-        ) if len(sys.argv) > 4 else 20
-        memories = memory.list(mem_type, limit)
-        for m in memories:
-            print(f"[{m['type']}] {m['key']}: {m['value']} (updated: {m['updated']})")
-
-    elif command == "delete":
-        if len(sys.argv) < 4:
-            print("Usage: memory.py <agent> delete <key> [type]")
-            sys.exit(1)
-        key = sys.argv[3]
-        mem_type = sys.argv[4] if len(sys.argv) > 4 else "session_context"
-        if memory.delete(key, mem_type):
-            print(f"Deleted: {key}")
-        else:
-            print(f"Not found: {key}")
-
-    elif command == "cleanup":
-        count = memory.cleanup_expired()
-        print(f"Cleaned up {count} expired memories")
-
-    else:
-        print(f"Unknown command: {command}")
-        sys.exit(1)
-
-if __name__ == "__main__":
-    main()
-EOF
-    chmod +x "$UNIFIED_DIR/scripts/memory.py"
-
-    log_success "Memory utility created"
+    log_success "Memory utility verified"
 }
 
-# Create compression utility
-create_compression_util() {
-    log_info "Creating compression utility..."
+# Verify the committed compression utility
+verify_compression_util() {
+    log_info "Verifying compression utility..."
 
-    cat > "$UNIFIED_DIR/scripts/compress.py" << 'EOF'
-#!/usr/bin/env python3
-"""
-Universal Context Compression Utility
-Uses headroom or native fallback for token optimization
-"""
+    require_committed_file "$UNIFIED_DIR/scripts/compress.py" exec
 
-import subprocess
-import sys
-import os
-import json
-import re
-import shutil
-from pathlib import Path
-from typing import Optional
-
-HEADROOM_BIN = os.environ.get("HEADROOM_BIN", "")
-
-
-def _default_fallback_bin() -> str:
-    """Locate the repo-built headroom binary without hardcoding paths."""
-    base = os.environ.get("AGENT_ENHANCEMENTS_BASE_DIR")
-    if base:
-        return os.path.join(base, "headroom", "target", "release", "headroom")
-    # Repo layout: <base>/unified-integration/scripts/compress.py
-    return str(Path(__file__).resolve().parent.parent.parent / "headroom" / "target" / "release" / "headroom")
-
-
-FALLBACK_BIN = _default_fallback_bin()
-
-def get_headroom_bin() -> Optional[str]:
-    """Find headroom binary"""
-    for bin_path in [HEADROOM_BIN, FALLBACK_BIN]:
-        if not bin_path:
-            continue
-        if os.sep not in bin_path and not (os.altsep and os.altsep in bin_path):
-            # A bare name is looked up on PATH only, never in the cwd.
-            executable = shutil.which(bin_path)
-            if executable:
-                return executable
-            continue
-        candidate = os.path.expanduser(bin_path)
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return str(Path(candidate).resolve())
-    return None
-
-def compress_content(content: str, mode: str = "auto", agent: str = "claude-code") -> str:
-    """Compress content using headroom or fallback"""
-
-    headroom = get_headroom_bin()
-
-    if headroom:
-        try:
-            result = subprocess.run(
-                [headroom, "compress", "--mode", mode],
-                input=content.encode(),
-                capture_output=True,
-                timeout=30
-            )
-            if result.returncode == 0:
-                # headroom terminates its output with exactly one newline.
-                out = result.stdout.decode("utf-8", errors="replace")
-                return out[:-1] if out.endswith("\n") else out
-        except Exception as e:
-            print(f"Headroom error: {e}", file=sys.stderr)
-
-    # Fallback compression
-    return fallback_compress(content, mode)
-
-def fallback_compress(content: str, mode: str) -> str:
-    """Native Python fallback compression"""
-    lines = content.split('\n')
-
-    if mode in ("json", "auto"):
-        # Try to detect and compress JSON
-        if content.strip().startswith(('{', '[')):
-            try:
-                data = json.loads(content)
-                # Whitespace is removable; nulls and empty values are data.
-                return json.dumps(data, separators=(',', ':'), ensure_ascii=False)
-            except:
-                pass
-
-    if mode == "logs":
-        # Detect log format
-        if any(re.search(r'\b(ERROR|WARN|INFO|DEBUG|TRACE)\b', line) for line in lines[:50]):
-            # Keep only unique log lines, preserve first occurrence
-            seen = set()
-            unique = []
-            for line in lines:
-                # Normalize timestamps/IDs
-                normalized = re.sub(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}', 'TIMESTAMP', line)
-                normalized = re.sub(r'\b[0-9a-f]{8,}\b', 'ID', normalized)
-                if normalized not in seen:
-                    seen.add(normalized)
-                    unique.append(line)
-            lines = unique
-
-    # Blank lines, whitespace and repeated code can have semantic meaning
-    # (multiline strings, YAML blocks, closing braces). Preserve them.
-
-    # Limit total size
-    result = '\n'.join(lines)
-    if len(result) > 50000:  # ~12k tokens
-        result = result[:50000] + "\n... [truncated]"
-
-    return result
-
-def main():
-    if len(sys.argv) < 2:
-        print("Usage: compress.py <mode> [agent] < input.txt")
-        print("Modes: auto, code, logs, json, markdown, generic")
-        sys.exit(1)
-
-    mode = sys.argv[1]
-    agent = sys.argv[2] if len(sys.argv) > 2 else "claude-code"
-
-    # Log dumps are often not valid UTF-8; decode leniently instead of
-    # failing before either engine runs.
-    content = sys.stdin.buffer.read().decode("utf-8", errors="replace")
-    compressed = compress_content(content, mode, agent)
-    sys.stdout.write(compressed)
-
-if __name__ == "__main__":
-    main()
-EOF
-    chmod +x "$UNIFIED_DIR/scripts/compress.py"
-
-    log_success "Compression utility created"
+    log_success "Compression utility verified"
 }
 
 # Build the unified capability registry (skills + plugins + MCP mapping)
@@ -2996,10 +1762,10 @@ main() {
     setup_compression
     create_agent_configs
     link_native_skills
-    create_launcher
-    create_skills_loader
-    create_memory_util
-    create_compression_util
+    verify_launcher
+    verify_skills_loader
+    verify_memory_util
+    verify_compression_util
 
     echo ""
     echo "========================================"

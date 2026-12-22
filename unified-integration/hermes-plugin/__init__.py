@@ -23,7 +23,7 @@ def runtime(name: str, session_id: str, **extra: str) -> str:
         result = subprocess.run(
             [str(python) if python.is_file() else sys.executable,
              str(UI / "scripts/runtime.py"), "hermes", "--text"],
-            input=json.dumps(event), capture_output=True, text=True, timeout=8,
+            input=json.dumps(event), capture_output=True, text=True, timeout=20,  # > Mode 3 preflight budget
         )
         return result.stdout[:12000] if result.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired):

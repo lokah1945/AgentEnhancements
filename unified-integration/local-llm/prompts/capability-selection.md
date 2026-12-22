@@ -1,54 +1,34 @@
 # Capability Selection Prompt Template
 
-Select the minimal set of capabilities needed for the task.
+One round, one function call. Every backend receives the same messages.
 
-## Round 1 - Initial Selection
+## User message
 
-Input:
-- Task intent (bounded excerpt)
-- Catalog overview
-- Initial candidate cards (ranked locally, max 8)
+Source of truth: `selection_user_message` in `scripts/adaptive_preflight.py`.
 
-Template:
 ```
-Task intent (bounded excerpt):
-{prompt}
+Task:
+{intent}
 
-{catalog_overview}
-Initial candidate cards (ranked locally):
-{cards_text}
+Candidates:
+- {id}: {summary}
+- ...
 
-Answer with the JSON selection. Use decision=lookup with focused queries if these cards are not enough to decide.
+Call select_capabilities.
 ```
 
-## Round 2 - After Lookup
+- `{intent}`: the redacted task intent, at most 2000 characters.
+- Candidates: the candidate set C (8 cards from `registry.paged_search`),
+  one `- <typed id>: <summary>` line each.
 
-Input:
-- Task intent (bounded excerpt)
-- Additional catalog cards from lookup queries
+## Function
 
-Template:
-```
-Task intent (bounded excerpt):
-{prompt}
-
-Additional catalog cards you requested:
-{lookup_sections}
-
-Answer with the JSON selection (lookup is no longer available in this round).
-```
-
-## Output Format (Both Rounds)
+`select_capabilities` (see `schemas/capability-selection.schema.json`); the
+`ids` enum is bound to the ids of C.
 
 ```json
-{
-  "decision": "selected|abstain|lookup|unresolved",
-  "items": [
-    {"id": "<registry id>", "required": true, "reason": "<short>"}
-  ],
-  "queries": ["<focused query>"],
-  "reason": "<brief explanation>"
-}
+{"decision": "selected", "ids": ["skill:postgresql-optimization"], "reason": "slow query"}
+{"decision": "abstain", "ids": [], "reason": "ordinary tools are enough"}
 ```
 
 ## Registry ID Format
@@ -56,4 +36,3 @@ Answer with the JSON selection (lookup is no longer available in this round).
 - plugin:<slug> - e.g., plugin:openmontage
 - mcp:<server> - e.g., mcp:ffmpeg-mcp
 - capability:<name> - e.g., capability:memory
-- tool:<server>/<tool-name> - e.g., tool:ffmpeg-mcp/ffmpeg_probe

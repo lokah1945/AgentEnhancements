@@ -128,8 +128,8 @@ class BridgeFallbackTests(preflight_tests.PreflightTestCase):
 
     def test_bridge_envelope_carries_legacy_fallback(self):
         self.fixture = preflight_tests.SelectorFixture([
-            preflight_tests.SelectorFixture.selection("selected", items=[
-                {"id": "skill:postgresql-optimization", "reason": "planner"}])])
+            preflight_tests.SelectorFixture.tool_call(
+                "selected", ["skill:postgresql-optimization"], "planner")])
         self.write_model({"mode": 2,
                           "endpoint": self.fixture.endpoint,
                           "sdk": "openai",

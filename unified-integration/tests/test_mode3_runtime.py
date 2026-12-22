@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mode 3 runtime contract tests: compact selector, schema enum, deadline.
+"""Mode 3 runtime contract tests: function-calling backend, deadline, readiness.
 
 These tests are hermetic: a local HTTP fixture stands in for Ollama and the
 registry is replaced by a fixed candidate list. They exercise the runtime
@@ -20,6 +20,8 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import adaptive_preflight as ap
+from preflight_local import (pick_from_candidates, select_with_ollama,
+                             tool_call_message)
 
 
 @pytest.fixture(autouse=True)
@@ -46,9 +48,19 @@ class FakeRegistry:
         self.ids = list(ids)
         self.queries = []
 
-    def paged_search(self, prompt, limit=8):
-        self.queries.append({"prompt": prompt, "limit": limit})
-        return {"cards": [{"id": item} for item in self.ids[:limit]]}
+    def set_current_host(self, host):
+        pass
+
+    def paged_search(self, prompt, offset=0, limit=8):
+        self.queries.append({"prompt": prompt, "offset": offset, "limit": limit})
+        page = self.ids[offset:offset + limit]
+        return {"cards": [{"id": item} for item in page],
+                "has_more": offset + limit < len(self.ids)}
+
+    def find_entry(self, identifier):
+        # Deliverable built-in so the shared deliverability filter keeps it.
+        return {"id": identifier, "type": "capability", "description": "",
+                "usage": "fixture usage"}
 
 
 class FakeApiConfig:
@@ -118,6 +130,7 @@ class FakeOllama:
 
 
 def ollama_reply(payload):
+    """Content-JSON reply (compatibility path: a model that ignored tools)."""
     return {
         "model": "functiongemma:270m",
         "message": {"role": "assistant", "content": json.dumps(payload)},
@@ -137,91 +150,97 @@ def mode3_config(endpoint="http://127.0.0.1:9", **overrides):
     return ap.ModelConfig(**values)
 
 
-def parse(payload, ids=("skill:alpha", "skill:beta")):
-    return ap.parse_compact_local_selection(payload, list(ids))
+IDS = ["skill:alpha", "skill:beta"]
+
+
+def parse(payload, ids=IDS):
+    return ap.parse_selection(payload, list(ids))
+
+
+def run_selection(fixture, ids, prompt="write alpha tests", **config):
+    with patch.object(ap, "_registry", return_value=FakeRegistry(ids)), \
+            patch.object(ap, "_api_config", return_value=FakeApiConfig()):
+        return select_with_ollama(
+            ap, prompt, mode3_config(fixture.endpoint, **config),
+            ap.Deadline(5.0))
 
 
 # ---------------------------------------------------------------------------
-# Compact output contract
+# Shared output contract (the same parser serves every mode)
 # ---------------------------------------------------------------------------
 
-def test_compact_parser_selects_candidate():
-    selection = parse({"decision": "selected", "id": "skill:beta"})
+def test_parser_selects_candidates():
+    selection = parse({"decision": "selected", "ids": ["skill:beta"],
+                       "reason": "fits"})
     assert selection.decision == "selected"
     assert [item.id for item in selection.items] == ["skill:beta"]
     assert selection.items[0].required is True
 
 
-def test_compact_parser_none_abstains_even_when_decision_selected():
-    # Observed functiongemma behaviour: decision=selected + id=none.
-    selection = parse({"decision": "selected", "id": "none"})
+def test_parser_explicit_abstain():
+    selection = parse({"decision": "abstain", "ids": []})
     assert selection.decision == "abstain"
     assert selection.items == []
 
 
-def test_compact_parser_explicit_abstain():
-    selection = parse({"decision": "abstain", "id": "none"})
-    assert selection.decision == "abstain"
-
-
-def test_compact_parser_rejects_unknown_id():
+def test_parser_rejects_unknown_id():
     with pytest.raises(ap.PreflightError) as excinfo:
-        parse({"decision": "selected", "id": "skill:does-not-exist"})
-    assert excinfo.value.code == "selection_invalid:id"
+        parse({"decision": "selected", "ids": ["skill:does-not-exist"]})
+    assert excinfo.value.code == "selection_invalid:id_not_in_candidates"
 
 
-def test_compact_parser_rejects_missing_id():
+def test_parser_rejects_missing_ids():
     with pytest.raises(ap.PreflightError) as excinfo:
         parse({"decision": "selected"})
-    assert excinfo.value.code == "selection_invalid:id"
+    assert excinfo.value.code == "selection_invalid:selected_without_ids"
 
 
-def test_compact_parser_accepts_id_only_payload():
-    selection = parse({"id": "skill:alpha"})
-    assert selection.decision == "selected"
-    assert selection.items[0].id == "skill:alpha"
+def test_parser_rejects_legacy_compact_shape():
+    for payload in ({"id": "skill:alpha"},
+                    {"decision": "selected", "id": "skill:alpha"}):
+        with pytest.raises(ap.PreflightError):
+            parse(payload)
 
 
-def test_compact_parser_rejects_unknown_decision():
+def test_parser_rejects_unknown_decision():
     with pytest.raises(ap.PreflightError) as excinfo:
-        parse({"decision": "lookup", "id": "skill:alpha"})
+        parse({"decision": "lookup", "ids": ["skill:alpha"]})
     assert excinfo.value.code == "selection_invalid:decision"
 
 
-def test_compact_parser_rejects_non_object():
+def test_parser_rejects_non_object():
     with pytest.raises(ap.PreflightError) as excinfo:
         parse(["not", "an", "object"])
     assert excinfo.value.code == "selection_invalid:not_an_object"
 
 
 # ---------------------------------------------------------------------------
-# Request shape: schema enum, keep_alive, num_ctx, candidate cap
+# Request shape: tools, no format, keep_alive, num_ctx, token lift, 8 candidates
 # ---------------------------------------------------------------------------
 
-def test_compact_request_sends_schema_enum_and_keep_alive():
+def test_request_is_a_function_call_over_the_candidate_enum():
     ids = ["skill:alpha", "skill:beta", "skill:gamma"]
-    fixture = FakeOllama([ollama_reply({"decision": "selected",
-                                        "id": "skill:gamma"})])
+    fixture = FakeOllama([tool_call_message("selected", ["skill:gamma"])])
     try:
-        with patch.object(ap, "_registry", return_value=FakeRegistry(ids)), \
-                patch.object(ap, "_api_config", return_value=FakeApiConfig()):
-            selection = ap.run_local_selection(
-                "write alpha tests", mode3_config(fixture.endpoint),
-                ap.Deadline(5.0))
+        selection = run_selection(fixture, ids, context_length=4096,
+                                  max_output_tokens=256, think=False)
         assert selection.decision == "selected"
         assert selection.items[0].id == "skill:gamma"
 
         chats = fixture.chat_requests()
-        assert len(chats) == 1, "compact selector must be single-round"
+        assert len(chats) == 1, "single round: no lookup"
         payload = chats[0]["payload"]
-        schema = payload["format"]
-        assert isinstance(schema, dict), "format must be a JSON schema"
-        assert schema["properties"]["id"]["enum"] == ids + ["none"]
-        assert schema["required"] == ["id"]
+        assert "format" not in payload
+        function = payload["tools"][0]["function"]
+        assert payload["tools"][0]["type"] == "function"
+        assert function["name"] == "select_capabilities"
+        assert function["parameters"]["properties"]["ids"]["items"]["enum"] == ids
+        assert payload["messages"][0]["content"] == ap.SELECTOR_SYSTEM
         assert payload["keep_alive"] == -1
         assert payload["stream"] is False
-        assert payload["options"]["num_ctx"] == 1024
-        assert 0 < payload["options"]["num_predict"] <= 24
+        assert payload["think"] is False
+        assert payload["options"]["num_ctx"] == 4096
+        assert payload["options"]["num_predict"] == 256
         user = payload["messages"][-1]["content"]
         assert "write alpha tests" in user
         assert all(item in user for item in ids)
@@ -229,58 +248,87 @@ def test_compact_request_sends_schema_enum_and_keep_alive():
         fixture.stop()
 
 
-def test_compact_request_caps_candidates_at_six():
-    ids = [f"skill:item-{index}" for index in range(12)]
-    registry = FakeRegistry(ids)
-    fixture = FakeOllama([ollama_reply({"decision": "abstain",
-                                        "id": "none"})])
+def test_think_flag_is_forwarded():
+    fixture = FakeOllama([tool_call_message("abstain")])
     try:
-        with patch.object(ap, "_registry", return_value=registry), \
-                patch.object(ap, "_api_config", return_value=FakeApiConfig()):
-            ap.run_local_selection("anything", mode3_config(fixture.endpoint),
-                                   ap.Deadline(5.0))
-        assert registry.queries[-1]["limit"] == 6
-        schema = fixture.chat_requests()[0]["payload"]["format"]
-        assert len(schema["properties"]["id"]["enum"]) == 7  # 6 ids + none
+        run_selection(fixture, ["skill:alpha"], think=True)
+        assert fixture.chat_requests()[0]["payload"]["think"] is True
     finally:
         fixture.stop()
 
 
-def test_compact_selector_abstains_without_model_when_no_candidates():
+def test_low_output_tokens_and_context_are_lifted():
+    fixture = FakeOllama([tool_call_message("abstain")])
+    try:
+        run_selection(fixture, ["skill:alpha"], max_output_tokens=24,
+                      context_length=1024)
+        options = fixture.chat_requests()[0]["payload"]["options"]
+        assert options["num_predict"] == ap.MODE3_MIN_OUTPUT_TOKENS
+        assert options["num_ctx"] == ap.MODE3_MIN_CONTEXT_LENGTH
+    finally:
+        fixture.stop()
+
+
+def test_request_offers_eight_candidates():
+    ids = [f"skill:item-{index}" for index in range(12)]
+    registry = FakeRegistry(ids)
+    fixture = FakeOllama([pick_from_candidates("abstain")])
+    try:
+        with patch.object(ap, "_registry", return_value=registry), \
+                patch.object(ap, "_api_config", return_value=FakeApiConfig()):
+            select_with_ollama(ap, "anything", mode3_config(fixture.endpoint),
+                               ap.Deadline(5.0))
+        assert ap.CANDIDATE_LIMIT == 8
+        assert registry.queries[0]["limit"] * 3 >= ap.CANDIDATE_FETCH_LIMIT >= 3 * ap.CANDIDATE_LIMIT
+        payload = fixture.chat_requests()[0]["payload"]
+        enum = payload["tools"][0]["function"]["parameters"][
+            "properties"]["ids"]["items"]["enum"]
+        assert enum == ids[:8]
+    finally:
+        fixture.stop()
+
+
+def test_selector_makes_no_model_call_when_no_candidates():
     fixture = FakeOllama()
     try:
-        with patch.object(ap, "_registry", return_value=FakeRegistry([])), \
-                patch.object(ap, "_api_config", return_value=FakeApiConfig()):
-            selection = ap.run_local_selection(
-                "say hello", mode3_config(fixture.endpoint), ap.Deadline(5.0))
+        selection = run_selection(fixture, [], prompt="say hello")
         assert selection.decision == "abstain"
         assert fixture.chat_requests() == []
     finally:
         fixture.stop()
 
 
-def test_compact_selector_rejects_id_outside_candidates():
-    fixture = FakeOllama([ollama_reply({"decision": "selected",
-                                        "id": "skill:not-listed"})])
+def test_selector_rejects_id_outside_candidates():
+    fixture = FakeOllama([tool_call_message("selected", ["skill:not-listed"])])
     try:
-        with patch.object(ap, "_registry",
-                          return_value=FakeRegistry(["skill:alpha"])), \
-                patch.object(ap, "_api_config", return_value=FakeApiConfig()):
-            with pytest.raises(ap.PreflightError) as excinfo:
-                ap.run_local_selection("task", mode3_config(fixture.endpoint),
-                                       ap.Deadline(5.0))
-        assert excinfo.value.code == "selection_invalid:id"
+        with pytest.raises(ap.PreflightError) as excinfo:
+            run_selection(fixture, ["skill:alpha"], prompt="task")
+        assert excinfo.value.code == "selection_invalid:id_not_in_candidates"
     finally:
         fixture.stop()
+
+
+def test_content_json_must_validate_against_the_same_schema():
+    good = FakeOllama([ollama_reply({"decision": "selected",
+                                     "ids": ["skill:alpha"]})])
+    bad = FakeOllama([ollama_reply({"decision": "selected",
+                                    "ids": ["skill:zzz"]})])
+    try:
+        assert run_selection(good, ["skill:alpha"]).items[0].id == "skill:alpha"
+        with pytest.raises(ap.PreflightError):
+            run_selection(bad, ["skill:alpha"])
+    finally:
+        good.stop()
+        bad.stop()
 
 
 # ---------------------------------------------------------------------------
 # Deadline selection
 # ---------------------------------------------------------------------------
 
-def test_mode3_deadline_defaults_to_7_2_seconds(monkeypatch):
+def test_mode3_deadline_defaults_to_15_seconds(monkeypatch):
     monkeypatch.delenv(ap.ENV_DEADLINE_MS, raising=False)
-    assert ap.deadline_seconds_for_config(mode3_config()) == 7.2
+    assert ap.deadline_seconds_for_config(mode3_config()) == 15.0
     assert ap.deadline_seconds_for_config(
         mode3_config(mode=ap.MODE_CUSTOM)) == ap.MODE2_DEFAULT_DEADLINE_SECONDS == 6.0
     assert ap.deadline_seconds_for_config(
@@ -297,7 +345,7 @@ def test_deadline_config_override_is_bounded(monkeypatch):
     monkeypatch.delenv(ap.ENV_DEADLINE_MS, raising=False)
     assert ap.deadline_seconds_for_config(
         mode3_config(deadline_ms=4000)) == 4.0
-    # Mode 3 is capped at MODE3_HOOK_DEADLINE_SECONDS (7.2s) even via deadline_ms alias.
+    # Mode 3 is capped at MODE3_HOOK_DEADLINE_SECONDS (15.0s) even via deadline_ms alias.
     assert ap.deadline_seconds_for_config(
         mode3_config(deadline_ms=99999)) == ap.MODE3_HOOK_DEADLINE_SECONDS
     assert ap.deadline_seconds_for_config(
@@ -385,10 +433,10 @@ def test_deadline_starts_after_mode3_readiness(monkeypatch):
     def forbidden_monitor(*_args, **_kwargs):
         raise AssertionError("per-prompt background monitor must not start")
 
-    def fake_selection(_prompt, _config, deadline, **_kwargs):
+    def fake_select(_selector, _intent, _cards, _tool, deadline):
         remaining_at_selection.append(deadline.remaining())
         time.sleep(0.3)
-        return ap.Selection(decision="abstain")
+        return {"decision": "abstain", "ids": []}
 
     mode3 = {
         "ensure_model_ready_for_preflight": slow_ready,
@@ -402,7 +450,9 @@ def test_deadline_starts_after_mode3_readiness(monkeypatch):
     with patch.object(ap, "_read_model_snapshot", return_value=(config, {})), \
             patch.object(ap, "_mode3_available", return_value=True), \
             patch.object(ap, "_get_mode3_auto_provision", return_value=mode3), \
-            patch.object(ap, "run_local_selection", side_effect=fake_selection), \
+            patch.object(ap, "_registry", return_value=FakeRegistry(["skill:alpha"])), \
+            patch.object(ap.OllamaSelector, "select", autospec=True,
+                         side_effect=fake_select), \
             patch.object(ap, "registry_revision", return_value="rev"):
         result = ap.preflight_context("opencode", "task", {},
                                       fallback=lambda a, p: "legacy")

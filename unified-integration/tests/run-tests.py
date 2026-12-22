@@ -96,6 +96,7 @@ for mod in [
     "test_audit_observer",
     "test_audit_gateway",
     "test_audit_media",
+    "test_pipeline_identity",
 ]:
     suite.addTests(loader.loadTestsFromName(mod))
 

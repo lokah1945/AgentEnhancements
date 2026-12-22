@@ -85,7 +85,8 @@ class Mode3SettingsTests(unittest.TestCase):
         self.assertEqual((config.mode, config.diagnosis), (3, ""))
         self.assertEqual(config.endpoint, ap.MODE3_DEFAULT_ENDPOINT)
         self.assertEqual(config.model, ap.MODE3_DEFAULT_MODEL)
-        self.assertEqual(config.max_output_tokens, 32)
+        self.assertEqual(config.max_output_tokens, ap.MODE3_DEFAULT_OUTPUT_TOKENS)
+        self.assertEqual(ap.MODE3_DEFAULT_OUTPUT_TOKENS, 128)
         self.assertEqual(config.context_length, 1024)
         self.assertEqual(config.max_deadline_ms, 30000)
 
@@ -118,8 +119,8 @@ class Mode3SettingsTests(unittest.TestCase):
         cases = {
             "context_length": ((-1, 256), (0, 256), (2 ** 63, 32768),
                                ("2048", 1024), (True, 1024)),
-            "max_output_tokens": ((-5, 32), (0, 32), (10 ** 9, 8192),
-                                  ("512", 32), (64, 64)),
+            "max_output_tokens": ((-5, 128), (0, 128), (10 ** 9, 8192),
+                                  ("512", 128), (24, 128), (256, 256)),
             "idle_threshold": ((0, 1), (10 ** 6, 1440), (None, 15)),
         }
         for field, pairs in cases.items():
@@ -189,15 +190,20 @@ class Mode2KeyNeverLeavesTests(unittest.TestCase):
 
 
 class Mode1NativeTests(unittest.TestCase):
-    def test_native_mode_renders_cards_without_selector(self):
-        snapshot = (ap.ModelConfig(mode=ap.MODE_NATIVE), {})
-        with mock.patch.object(ap, "_read_model_snapshot", return_value=snapshot), \
-                mock.patch.object(ap, "call_model",
-                                  side_effect=AssertionError("selector used")), \
-                mock.patch.object(ap, "_notify_lifecycle_mode_change"):
-            result = ap.preflight_context(
-                "codex", "write tests", {}, fallback=lambda a, p: "[CARDS]")
-        self.assertEqual(result.context, "[CARDS]")
+    def test_native_mode_renders_candidate_cards_without_any_model_call(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {
+                    "AGENT_ENHANCEMENTS_STATE_DIR": str(Path(tmp) / "state")}):
+            snapshot = (ap.ModelConfig(mode=ap.MODE_NATIVE), {})
+            with mock.patch.object(ap, "_read_model_snapshot", return_value=snapshot), \
+                    mock.patch.object(ap, "_post_json",
+                                      side_effect=AssertionError("selector used")), \
+                    mock.patch.object(ap, "_notify_lifecycle_mode_change"):
+                result = ap.preflight_context(
+                    "codex", "write python tests with pytest", {},
+                    fallback=lambda a, p: "[CARDS]")
+        self.assertIn(ap.HOST_SELECTION_TOOL, result.context)
+        self.assertNotEqual(result.context, "[CARDS]")
         self.assertEqual((result.requested_mode, result.effective_mode), (1, 1))
         self.assertEqual(result.fallback_reason, "")
 

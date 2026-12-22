@@ -131,14 +131,15 @@ class PreflightSecurityTests(IsolatedSecurityTest):
         self.write_config()
         sent = []
 
-        def infer(config, system, user, deadline, api_key):
-            sent.append(user)
-            return {"decision": "abstain"}
+        class Recorder(self.preflight.SelectorBackend):
+            def select(inner, intent, candidates, tool_def, deadline):
+                sent.append(self.preflight.selection_user_message(intent, candidates))
+                return {"decision": "abstain"}
 
-        config = self.preflight.ModelConfig(mode=2, endpoint="https://fixture.invalid/v1", sdk="openai", model="fixture")
         prompt = f"Review database indexes. {configured} {preflight_key} Authorization: Bearer {bearer}"
-        with patch.object(self.preflight, "call_model", side_effect=infer):
-            self.preflight.run_custom_selection(prompt, config, self.preflight.Deadline(5), preflight_key)
+        self.preflight.run_selection_pipeline(
+            "codex", prompt, {}, Recorder(), self.preflight.Deadline(5),
+            secret=preflight_key, snapshot=self.config)
         self.assertEqual(len(sent), 1)
         for secret in (configured, preflight_key, bearer):
             self.assertNotIn(secret, sent[0])
@@ -150,9 +151,12 @@ class PreflightSecurityTests(IsolatedSecurityTest):
         self.config["preflight"] = {"mode": 2, "endpoint": "https://fixture.invalid/v1", "sdk": "openai", "model": "fixture", "api_key_ref": "OPENAI_API_KEY"}
         self.write_config()
         errors = io.StringIO()
-        event = {"ae_native_selection": {"decision": "unresolved", "reason": token + "\nforged-log-line"}}
-        with contextlib.redirect_stderr(errors):
-            result = self.preflight.preflight_context("codex", "fixture", event, lambda *args: "fallback")
+        bad = {"decision": "selected", "ids": ["skill:not-in-c"],
+               "reason": token + "\nforged-log-line"}
+        with patch.object(self.preflight.OpenAICompatibleSelector, "select", return_value=bad), \
+                contextlib.redirect_stderr(errors):
+            result = self.preflight.preflight_context(
+                "codex", "Review database indexes", {}, lambda *args: "fallback")
         self.assertEqual(result.context, "fallback")
         self.assertNotIn(token, errors.getvalue())
         self.assertEqual(len(errors.getvalue().splitlines()), 1)
@@ -169,10 +173,11 @@ class PreflightSecurityTests(IsolatedSecurityTest):
             time.sleep(0.15)
             return {"decision": "abstain"}
 
-        registry = SimpleNamespace(paged_search=lambda *args, **kwargs: {"cards": []})
-        with patch.object(self.preflight, "call_model", side_effect=delayed), \
+        card = {"id": "skill:fixture", "type": "skill", "summary": "s", "ready": "yes"}
+        registry = SimpleNamespace(paged_search=lambda *args, **kwargs: {"cards": [card]},
+                                   set_current_host=lambda host: None)
+        with patch.object(self.preflight.OpenAICompatibleSelector, "select", side_effect=delayed), \
                 patch.object(self.preflight, "_registry", return_value=registry), \
-                patch.object(self.preflight, "_catalog_overview", return_value="Fixture catalog"), \
                 contextlib.redirect_stderr(io.StringIO()):
             result = self.preflight.preflight_context("codex", "fixture", {}, lambda *args: "fallback")
         self.assertEqual(result.effective_mode, 0)
@@ -245,8 +250,10 @@ class PreflightSecurityTests(IsolatedSecurityTest):
 
         with patch.object(self.preflight, "_post_json", side_effect=post):
             with self.assertRaises(self.preflight.PreflightError):
-                self.preflight.call_openai_compatible(
-                    "https://fixture.invalid/v1", "fixture", "fixture", "fixture", "fixture",
+                self.preflight.OpenAICompatibleSelector(
+                    "https://fixture.invalid/v1", "fixture", "fixture").select(
+                    "fixture", [{"id": "skill:fixture"}],
+                    self.preflight.selection_tool_definition(["skill:fixture"]),
                     self.preflight.Deadline(0.1),
                 )
         self.assertEqual(len(calls), 1)
@@ -502,7 +509,7 @@ class GatewayHealthSecurityTests(IsolatedSecurityTest):
 
             gateway.externals["fixture-mcp"] = SimpleNamespace(
                 tools=[types.Tool(name=name, inputSchema={"type": "object"})
-                       for name in ("fixture", "other")] + [
+                       for name in ("fixture", "other", "health")] + [
                            types.Tool(name="sensitive_metadata", description=secret,
                                       inputSchema={"type": "object"}),
                        ],
@@ -536,8 +543,11 @@ class AuditLogSecurityTests(IsolatedSecurityTest):
         self.audit = self.scripts.parent / "memory" / "audit"
 
     def invoke(self, script, arguments, input_text=""):
+        # start_new_session: no controlling terminal, so the consent gate must
+        # fail closed instead of reading a terminal the test runner may own.
         return subprocess.run(["bash", str(self.scripts / script), *arguments],
-                              input=input_text, text=True, capture_output=True, timeout=10)
+                              input=input_text, text=True, capture_output=True, timeout=10,
+                              start_new_session=True)
 
     def test_audit_and_consent_logs_are_private_under_permissive_umask(self):
         old = os.umask(0o022)
@@ -547,7 +557,7 @@ class AuditLogSecurityTests(IsolatedSecurityTest):
         finally:
             os.umask(old)
         self.assertEqual(decision.returncode, 0, decision.stderr)
-        self.assertEqual(consent.returncode, 1, consent.stderr)
+        self.assertEqual(consent.returncode, 3, consent.stderr)
         self.assertEqual(self.audit.stat().st_mode & 0o777, 0o700)
         for path in self.audit.glob("*.jsonl"):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
@@ -559,7 +569,7 @@ class AuditLogSecurityTests(IsolatedSecurityTest):
         decision = self.invoke("audit-trail.sh", ["decision", "fixture", token])
         consent = self.invoke("consent-gate.sh", [token, "synthetic-reference"], input_text="")
         self.assertEqual(decision.returncode, 0, decision.stderr)
-        self.assertEqual(consent.returncode, 1, consent.stderr)
+        self.assertEqual(consent.returncode, 3, consent.stderr)
         for path in self.audit.glob("*.jsonl"):
             self.assertNotIn(token, path.read_text())
 
@@ -582,8 +592,9 @@ class AuditLogSecurityTests(IsolatedSecurityTest):
         self.config["api_keys"]["OPENAI_API_KEY"] = token
         self.write_config()
         result = self.invoke("consent-gate.sh", [token, "synthetic-reference"], input_text="")
-        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.returncode, 3)
         self.assertNotIn(token, result.stdout)
+        self.assertNotIn(token, result.stderr)
 
 
 class ObserverSecurityTests(IsolatedSecurityTest):

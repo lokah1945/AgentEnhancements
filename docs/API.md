@@ -178,8 +178,9 @@ CLI: `load-skills.py <agent> <task_description>`.
 - **Method:** `cleanup_expired() -> int`
   - **Description:** Deletes rows whose `expires_at < datetime('now')`.
 
-CLI: `memory.py <agent> save|load|list|delete|cleanup ...` - `load` of a
-missing key exits `1`. The CLI accepts `ttl_days` from 1 to 36500 and a
+CLI: `memory.py <agent> save|load|list|delete|cleanup ...` - `load` and
+`delete` of a missing key exit `1` (`delete` prints `Not found: <key>` on
+stderr). The CLI accepts `ttl_days` from 1 to 36500 and a
 `list` limit from 1 to 10000; other values print the usage text and exit `1`
 without changing stored rows. The Python API `save(ttl_days <= 0)` stores an
 already-expired row.
@@ -187,7 +188,10 @@ already-expired row.
 #### Memory hooks - `unified-integration/memory/hooks/`
 
 `<agent>-memory-hook.py` exposes the same commands as `memory.py` scoped to
-one agent. `<agent>-memory-hook.sh` is a thin bash wrapper that `exec`s the
+one agent (`delete` of a missing key exits `1` with `Not found: <key>` on
+stderr, like `memory.py`). The per-agent files are rendered from the committed
+`memory-hook.{py,sh}.template`; edit the template, never a hook.
+`<agent>-memory-hook.sh` is a thin bash wrapper that `exec`s the
 Python hook; **no SQL is executed from bash** (CONTRACT R101). Hook listings
 redact configured and recognizable secrets in keys, values and metadata
 **before** truncation, matching `memory.py`. Stored rows are unchanged.
@@ -207,9 +211,13 @@ utilities default to never expiring unless a caller passes `ttl_days`.
 
 `runtime.py <claude-code|codex|opencode|hermes> [--text]` reads one native
 JSON event from stdin. Default Mode 0 performs no model/network inference;
-optional preflight Mode 1 (native/host agent model), optional preflight Mode 2
-(custom endpoint), or Mode 3 (local Ollama) sends a bounded, redacted prompt to
-the configured model. See [adaptive preflight](ADAPTIVE_PREFLIGHT.md).
+optional preflight Mode 2 (custom endpoint) and Modes 1 and 3 run one shared pipeline and differ only in
+the model that calls `select_capabilities`: the host agent's own model (Mode 1,
+via the MCP tool `ae_select_capabilities`, backed by
+`adaptive_preflight.host_selection` / `host_selection_tool_definition`), a
+custom HTTPS endpoint (Mode 2) or a local Ollama model (Mode 3); Modes 2 and 3
+send a bounded, redacted prompt to the configured model. See
+[adaptive preflight](ADAPTIVE_PREFLIGHT.md).
 
 - **Event:** `SessionStart`
   - **Action:** Restore recent unexpired notes for this agent and canonical

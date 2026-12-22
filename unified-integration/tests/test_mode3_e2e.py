@@ -2,12 +2,13 @@
 """Mode 3 (local Ollama) end-to-end tests.
 
 Tests the full Mode 3 pipeline:
-- run_local_selection with mocked Ollama endpoint
+- OllamaSelector function-calling selection with mocked Ollama endpoint
 - provision_ollama_if_needed behavior
 - preflight_context integration
 - Fallback behavior on failures
 """
 
+import os
 import json
 import sys
 import tempfile
@@ -21,7 +22,10 @@ from unittest.mock import patch, MagicMock
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import adaptive_preflight as ap
+from preflight_local import (pick_from_candidates, select_with_ollama,
+                             tool_call_message)
 
 
 class OllamaFixture:
@@ -51,6 +55,8 @@ class OllamaFixture:
                 if outer.delay:
                     time.sleep(outer.delay)
                 item = outer.responses.pop(0) if outer.responses else None
+                if callable(item):
+                    item = item(body)
                 if item is None:
                     status, document = 200, {"message": {"content": "{}"}}
                 elif isinstance(item, tuple):
@@ -84,13 +90,24 @@ class OllamaFixture:
 
     @staticmethod
     def selection(decision, **extra):
-        """Create an Ollama-format response with a selection."""
+        """Content-JSON reply (compatibility path: a model that ignored tools)."""
         content = json.dumps({"decision": decision, **extra})
         return {
             "model": "functiongemma:270m",
             "message": {"role": "assistant", "content": content},
             "done": True
         }
+
+    @staticmethod
+    def pick_skill():
+        """Callable response: call select_capabilities with the first skill
+        id of the candidate enum (deliverable by direct read)."""
+        def respond(payload):
+            enum = payload["tools"][0]["function"]["parameters"][
+                "properties"]["ids"]["items"]["enum"]
+            skill = next(i for i in enum if i.startswith("skill:"))
+            return tool_call_message("selected", [skill])
+        return respond
 
     @staticmethod
     def refusal():
@@ -123,15 +140,18 @@ class PreflightTestCase:
             "HOME": str(self.root / "home"),
             "XDG_CONFIG_HOME": str(self.root / "home" / ".config"),
         }
+        self._saved_env = {key: os.environ.get(key) for key in self.env}
         for key, value in self.env.items():
-            import os
             os.environ[key] = value
         self.module = ap
 
     def cleanup(self):
         for key in self.env:
-            import os
-            os.environ.pop(key, None)
+            previous = getattr(self, '_saved_env', {}).get(key)
+            if previous is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = previous
         self.tmp.cleanup()
 
     def write_model(self, document):
@@ -162,44 +182,40 @@ def run_test(name, test_func):
         return {"test": name, "status": "FAIL", "error": str(e), "traceback": traceback.format_exc()}
 
 
-def test_run_local_selection_selected():
-    """Test run_local_selection returns the schema-selected candidate."""
+def test_local_selection_selected():
+    """The backend returns a validated selection from the candidate set."""
     tc = PreflightTestCase()
     try:
-        fixture = OllamaFixture([
-            OllamaFixture.selection("selected", id="skill:performance-tuning")
-        ])
+        fixture = OllamaFixture([pick_from_candidates("selected", 2)])
         tc.write_model({
             "mode": 3,
             "endpoint": fixture.endpoint,
             "model": "functiongemma:270m"
         })
         config = tc.module.load_model_config()
-        deadline = tc.module.Deadline(5.0)
-        selection = tc.module.run_local_selection("optimize slow query", config, deadline)
+        selection = select_with_ollama(
+            tc.module, "optimize slow query", config, tc.module.Deadline(5.0))
+        enum = fixture.requests[0]["payload"]["tools"][0]["function"][
+            "parameters"]["properties"]["ids"]["items"]["enum"]
+        assert 2 <= len(enum) <= tc.module.CANDIDATE_LIMIT
         assert selection.decision == "selected"
-        assert len(selection.items) == 1
-        assert selection.items[0].id == "skill:performance-tuning"
-        assert selection.items[0].required is True
+        assert [i.id for i in selection.items] == enum[:2]
+        assert all(i.required for i in selection.items)
         return {"decision": selection.decision, "items": [i.id for i in selection.items]}
     finally:
         fixture.stop()
         tc.cleanup()
 
 
-def test_run_local_selection_abstain():
-    """Test run_local_selection returns abstain."""
+def test_local_selection_abstain():
     tc = PreflightTestCase()
     try:
-        fixture = OllamaFixture([OllamaFixture.selection("abstain")])
-        tc.write_model({
-            "mode": 3,
-            "endpoint": fixture.endpoint,
-            "model": "functiongemma:270m"
-        })
+        fixture = OllamaFixture([pick_from_candidates("abstain")])
+        tc.write_model({"mode": 3, "endpoint": fixture.endpoint,
+                        "model": "functiongemma:270m"})
         config = tc.module.load_model_config()
-        deadline = tc.module.Deadline(5.0)
-        selection = tc.module.run_local_selection("simple task", config, deadline)
+        selection = select_with_ollama(
+            tc.module, "simple task", config, tc.module.Deadline(5.0))
         assert selection.decision == "abstain"
         return {"decision": selection.decision}
     finally:
@@ -207,23 +223,18 @@ def test_run_local_selection_abstain():
         tc.cleanup()
 
 
-def test_run_local_selection_lookup_round():
-    """Compact Mode 3 is single-round: a lookup request is rejected."""
+def test_local_selection_rejects_lookup_decision():
+    """There is no lookup round: the decision enum is selected|abstain."""
     tc = PreflightTestCase()
     try:
-        fixture = OllamaFixture([
-            OllamaFixture.selection("lookup", queries=["PostgreSQL indexing"]),
-        ])
-        tc.write_model({
-            "mode": 3,
-            "endpoint": fixture.endpoint,
-            "model": "functiongemma:270m"
-        })
+        fixture = OllamaFixture([tool_call_message("lookup")])
+        tc.write_model({"mode": 3, "endpoint": fixture.endpoint,
+                        "model": "functiongemma:270m"})
         config = tc.module.load_model_config()
-        deadline = tc.module.Deadline(5.0)
         try:
-            tc.module.run_local_selection("optimize query", config, deadline)
-            assert False, "lookup is not part of the compact Mode 3 contract"
+            select_with_ollama(tc.module, "optimize query", config,
+                               tc.module.Deadline(5.0))
+            assert False, "lookup is not part of the selection contract"
         except tc.module.PreflightError as e:
             assert e.code == "selection_invalid:decision"
         assert len(fixture.requests) == 1
@@ -233,20 +244,15 @@ def test_run_local_selection_lookup_round():
         tc.cleanup()
 
 
-def test_run_local_selection_invalid_json_fallback():
-    """Test run_local_selection falls back on invalid JSON."""
+def test_local_selection_invalid_json_fallback():
     tc = PreflightTestCase()
     try:
         fixture = OllamaFixture([OllamaFixture.invalid_json()])
-        tc.write_model({
-            "mode": 3,
-            "endpoint": fixture.endpoint,
-            "model": "functiongemma:270m"
-        })
+        tc.write_model({"mode": 3, "endpoint": fixture.endpoint,
+                        "model": "functiongemma:270m"})
         config = tc.module.load_model_config()
-        deadline = tc.module.Deadline(5.0)
         try:
-            tc.module.run_local_selection("test", config, deadline)
+            select_with_ollama(tc.module, "test", config, tc.module.Deadline(5.0))
             assert False, "Should have raised PreflightError"
         except tc.module.PreflightError as e:
             assert e.code == "invalid_json"
@@ -256,48 +262,59 @@ def test_run_local_selection_invalid_json_fallback():
         tc.cleanup()
 
 
-def test_run_local_selection_refusal_fallback():
-    """Test run_local_selection falls back on non-JSON response (Ollama doesn't have refusal detection)."""
+def test_local_selection_id_outside_candidates_rejected():
     tc = PreflightTestCase()
     try:
-        # Ollama doesn't have a refusal field like OpenAI/Anthropic
-        # Non-JSON content becomes "invalid_json" error
-        fixture = OllamaFixture([OllamaFixture.invalid_json()])
-        tc.write_model({
-            "mode": 3,
-            "endpoint": fixture.endpoint,
-            "model": "functiongemma:270m"
-        })
+        fixture = OllamaFixture([tool_call_message("selected", ["skill:not-in-c"])])
+        tc.write_model({"mode": 3, "endpoint": fixture.endpoint,
+                        "model": "functiongemma:270m"})
         config = tc.module.load_model_config()
-        deadline = tc.module.Deadline(5.0)
         try:
-            tc.module.run_local_selection("test", config, deadline)
+            select_with_ollama(tc.module, "optimize slow query", config,
+                               tc.module.Deadline(5.0))
             assert False, "Should have raised PreflightError"
         except tc.module.PreflightError as e:
-            # Ollama path: non-JSON content -> parse_json_payload -> invalid_json
-            assert e.code == "invalid_json"
-        return {"error_code": "invalid_json"}
+            assert e.code == "selection_invalid:id_not_in_candidates"
+        return {"error_code": "id_not_in_candidates"}
     finally:
         fixture.stop()
         tc.cleanup()
 
 
-def test_run_local_selection_deadline_enforced():
-    """Test run_local_selection respects deadline."""
+def test_local_selection_request_is_function_calling():
     tc = PreflightTestCase()
     try:
-        fixture = OllamaFixture([
-            OllamaFixture.selection("selected", items=[{"id": "skill:docx"}])
-        ], delay=2.0)  # Delay longer than deadline
-        tc.write_model({
-            "mode": 3,
-            "endpoint": fixture.endpoint,
-            "model": "functiongemma:270m"
-        })
+        fixture = OllamaFixture([pick_from_candidates("abstain")])
+        tc.write_model({"mode": 3, "endpoint": fixture.endpoint,
+                        "model": "functiongemma:270m", "max_output_tokens": 24,
+                        "context_length": 1024, "think": False})
         config = tc.module.load_model_config()
-        deadline = tc.module.Deadline(0.5)  # 500ms deadline
+        select_with_ollama(tc.module, "optimize slow query", config,
+                           tc.module.Deadline(5.0))
+        payload = fixture.requests[0]["payload"]
+        assert fixture.requests[0]["path"] == "/api/chat"
+        assert "format" not in payload
+        assert payload["tools"][0]["function"]["name"] == "select_capabilities"
+        assert payload["options"]["num_predict"] >= tc.module.MODE3_MIN_OUTPUT_TOKENS
+        assert payload["options"]["num_ctx"] >= tc.module.MODE3_MIN_CONTEXT_LENGTH
+        assert payload["think"] is False
+        assert payload["keep_alive"] == -1
+        return {"num_predict": payload["options"]["num_predict"]}
+    finally:
+        fixture.stop()
+        tc.cleanup()
+
+
+def test_local_selection_deadline_enforced():
+    tc = PreflightTestCase()
+    try:
+        fixture = OllamaFixture([pick_from_candidates("selected")], delay=2.0)
+        tc.write_model({"mode": 3, "endpoint": fixture.endpoint,
+                        "model": "functiongemma:270m"})
+        config = tc.module.load_model_config()
         try:
-            tc.module.run_local_selection("test", config, deadline)
+            select_with_ollama(tc.module, "test", config,
+                               tc.module.Deadline(0.5))
             assert False, "Should have raised PreflightError"
         except tc.module.PreflightError as e:
             assert e.code == "timeout"
@@ -403,7 +420,7 @@ def test_preflight_context_mode3_abstain():
     """Test preflight_context returns empty context on abstain."""
     tc = PreflightTestCase()
     try:
-        fixture = OllamaFixture([OllamaFixture.selection("abstain")])
+        fixture = OllamaFixture([pick_from_candidates("abstain")])
         tc.write_model({
             "mode": 3,
             "endpoint": fixture.endpoint,
@@ -413,7 +430,7 @@ def test_preflight_context_mode3_abstain():
         with patch.object(tc.module, '_mode3_readiness',
                           return_value=tc.module.ProvisionResult(True, "OK")):
             result = tc.module.preflight_context(
-                "codex", "test prompt", {},
+                "codex", "optimize slow query", {},
                 fallback=lambda a, p: "legacy context"
             )
             assert result.effective_mode == 3
@@ -428,9 +445,7 @@ def test_preflight_context_mode3_selected():
     """Test preflight_context returns package on successful selection."""
     tc = PreflightTestCase()
     try:
-        fixture = OllamaFixture([
-            OllamaFixture.selection("selected", id="skill:performance-tuning")
-        ])
+        fixture = OllamaFixture([OllamaFixture.pick_skill()])
         tc.write_model({
             "mode": 3,
             "endpoint": fixture.endpoint,
@@ -445,7 +460,9 @@ def test_preflight_context_mode3_selected():
             )
             assert result.effective_mode == 3
             assert "preflight: selected capability package" in result.context
-            assert "skill:performance-tuning" in result.context
+            chosen = fixture.requests[0]["response"]["message"]["tool_calls"][0][
+                "function"]["arguments"]["ids"][0]
+            assert chosen in result.context
         return {"effective_mode": result.effective_mode, "context_contains_package": True}
     finally:
         fixture.stop()
@@ -453,10 +470,10 @@ def test_preflight_context_mode3_selected():
 
 
 def test_preflight_context_mode3_unresolved_fallback():
-    """A decision outside the compact schema falls back cleanly."""
+    """A decision outside the shared schema falls back cleanly."""
     tc = PreflightTestCase()
     try:
-        fixture = OllamaFixture([OllamaFixture.selection("unresolved", reason="no capability")])
+        fixture = OllamaFixture([tool_call_message("unresolved", reason="no capability")])
         tc.write_model({
             "mode": 3,
             "endpoint": fixture.endpoint,
@@ -538,12 +555,13 @@ def test_mode3_config_reload_per_prompt():
 def run_all_tests():
     """Run all tests and return results as JSON."""
     tests = [
-        ("run_local_selection_selected", test_run_local_selection_selected),
-        ("run_local_selection_abstain", test_run_local_selection_abstain),
-        ("run_local_selection_lookup_round", test_run_local_selection_lookup_round),
-        ("run_local_selection_invalid_json_fallback", test_run_local_selection_invalid_json_fallback),
-        ("run_local_selection_refusal_fallback", test_run_local_selection_refusal_fallback),
-        ("run_local_selection_deadline_enforced", test_run_local_selection_deadline_enforced),
+        ("local_selection_selected", test_local_selection_selected),
+        ("local_selection_abstain", test_local_selection_abstain),
+        ("local_selection_rejects_lookup_decision", test_local_selection_rejects_lookup_decision),
+        ("local_selection_invalid_json_fallback", test_local_selection_invalid_json_fallback),
+        ("local_selection_id_outside_candidates_rejected", test_local_selection_id_outside_candidates_rejected),
+        ("local_selection_request_is_function_calling", test_local_selection_request_is_function_calling),
+        ("local_selection_deadline_enforced", test_local_selection_deadline_enforced),
         ("provision_ollama_if_needed_not_installed", test_provision_ollama_if_needed_not_installed),
         ("provision_ollama_if_needed_mock_success", test_provision_ollama_if_needed_mock_success),
         ("preflight_context_mode3_fallback_on_provision_fail", test_preflight_context_mode3_fallback_on_provision_fail),

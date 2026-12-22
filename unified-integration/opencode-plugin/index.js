@@ -166,7 +166,8 @@ export function runtime(event, bridge = false) {
     let output = ""
     child.stdout.setEncoding("utf8")
     const empty = bridge ? { context: "", fallback: "" } : ""
-    const timer = setTimeout(() => { child.kill(); done(empty) }, 8000)
+    // Must exceed the longest preflight budget (Mode 3: 15 s selection deadline).
+    const timer = setTimeout(() => { child.kill(); done(empty) }, 20000)
     child.stdout.on("data", (data) => {
       output += data.toString()
       if (output.length > 24000) { child.kill(); done(empty) }

@@ -377,8 +377,9 @@ unified-integration/
 │   ├── config.yaml
 │   ├── init-memory.sh
 │   └── hooks/
-│       ├── *-memory-hook.py    # Python (canonical)
-│       └── *-memory-hook.sh    # Bash wrapper
+│       ├── memory-hook.{py,sh}.template  # single source for the hooks
+│       ├── *-memory-hook.py    # Python (rendered from the template)
+│       └── *-memory-hook.sh    # Bash wrapper (rendered from the template)
 ├── compression/
 │   ├── config.yaml
 │   └── compress.sh
@@ -431,6 +432,20 @@ unified-integration/
 ---
 
 ## 10. Change Log
+
+- **Version:** 2.6
+  - **Date:** 2026-12-22
+  - **Author:** Claude Code (Opus 5.5), owner-directed
+  - **Changes:** §8.5 restates the preflight concept: Mode 0 is the original
+    baseline; Modes 1-3 run one identical pipeline (intent bound, candidate
+    set C of deliverable entries, one `select_capabilities` function, one
+    validator, one package render, Mode 0 fallback) and differ only in the
+    model that makes the call: the host's native model through the MCP tool
+    `ae_select_capabilities` (Mode 1), a custom HTTPS endpoint (Mode 2), or
+    local Ollama (Mode 3). The lookup round and the separate Mode 3 compact
+    schema are retired. Every host hook timeout is 20 s, above the longest
+    preflight budget. The consent gate approves only from the controlling
+    terminal. Committed files are the single source of truth for setup.
 
 - **Version:** 2.5
   - **Date:** 2026-12-21
@@ -568,9 +583,10 @@ by `unified-integration/scripts/adaptive_preflight.py` and tested by
 - **Aspect:** Configuration
   - **Contract:** The `preflight` section of the ignored checkout-root
     `ui.api.json` (schema version 2, the single AE-managed configuration
-    file). `mode` is the exact integer 0 (off), 1 (native: the host model
-    selects from the Mode 0 cards, no AE selector call), 2 (custom endpoint)
-    or 3 (local Ollama); anything else (bool, numeric string, float) runs
+    file). `mode` is the exact integer 0 (off, the baseline cards loader),
+    1 (native: the host model makes the selection call), 2 (custom endpoint)
+    or 3 (local Ollama); Modes 1-3 run one identical pipeline and differ only
+    in the model that makes the call; anything else (bool, numeric string, float) runs
     Mode 0 with a stderr diagnosis; malformed JSON, duplicate fields or a
     non-object section invalidate the whole file (fail closed). Mode 2
     additionally requires a HTTPS `endpoint` without credentials or
@@ -597,17 +613,22 @@ by `unified-integration/scripts/adaptive_preflight.py` and tested by
 
 - **Aspect:** Selector
   - **Contract:** Never executes, never sees history/tool
-    payloads/memory/credentials. Input: bounded intent + compact catalog cards +
-    locally served lookup pages. Output: `selected` (1-12 typed registry IDs),
-    `abstain` (inject nothing), `lookup` (1-4 queries, one extra round) or
-    `unresolved`. At most two inference rounds.
+    payloads/memory/credentials. One pipeline for Modes 1-3: redacted intent
+    (bounded to 2000 characters), candidate set C = `registry.paged_search`
+    (8 host-scoped cards that are deliverable in this host session; persisted atomically, owner-only, 2 h TTL, under
+    `<state>/preflight/candidate-sets/`), and ONE function `select_capabilities`
+    `{decision: selected|abstain, ids: <=3 ids from C, reason <=120}` called by
+    the selector model (Mode 1: the host model through the MCP tool
+    `ae_select_capabilities` with a `candidate_set` token; Mode 2: HTTPS
+    endpoint; Mode 3: loopback Ollama). One validator for all modes; `abstain`
+    injects nothing. No lookup round, no second inference round.
 
 - **Aspect:** Validation
   - **Contract:** Typed IDs resolve exactly (no name-surface aliasing); skill
     delivery requires an existing file under allowed roots (`loaded` only when
     natively linked); MCP requires `api_config.server_state` visibility; one
-    unavailable required item → Mode 0 fallback with diagnosis; optional items
-    are dropped.
+    unavailable selected id (every selected id is required) → Mode 0 fallback
+    with diagnosis; ids outside C are rejected.
 
 - **Aspect:** Package
   - **Contract:** One render inside the UserPromptSubmit slot (MAX_SKILL_CARDS,
@@ -619,13 +640,17 @@ by `unified-integration/scripts/adaptive_preflight.py` and tested by
 - **Aspect:** Deadline
   - **Contract:** One monotonic deadline per prompt (default 2 s,
     `AE_PREFLIGHT_DEADLINE_MS`), socket timeouts derived from the remainder, no
-    automatic retries (HTTP 429/5xx/timeout/refusal/invalid JSON → Mode 0 for
-    the turn); redirects refused.
+    automatic retries (HTTP 429/5xx/timeout/refusal/invalid arguments → Mode 0 for
+    the turn); redirects refused. Deadlines are backend latency parameters
+    (Mode 1 2 s, Mode 2 6 s, Mode 3 15 s).
 
 - **Aspect:** Mode 1
-  - **Contract:** Adapter supplies `ae_native_selection` on the hook event,
-    validated by the same handler. No native payload → Mode 0 for the turn. Mode
-    1 never switches to Mode 2 automatically.
+  - **Contract:** No AE model call. The hook renders C as cards plus a
+    directive naming `ae_select_capabilities` and the `candidate_set` token
+    (effective mode 1); the host model makes the call and
+    `adaptive_preflight.host_selection` validates it against the stored set
+    (unknown/expired token or invalid ids → `ok=false`, the host continues with
+    its cards). Mode 1 never switches to Mode 2 automatically.
 
 - **Aspect:** Diagnostics
   - **Contract:** One bounded stderr line per fallback (requested mode,

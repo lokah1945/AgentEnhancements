@@ -10,6 +10,7 @@ Tests cover all 6 scenarios requested:
 6. Test model validation at runtime
 """
 
+import os
 import json
 import sys
 import tempfile
@@ -38,15 +39,18 @@ class ProvisionTestCase:
             "HOME": str(self.root / "home"),
             "XDG_CONFIG_HOME": str(self.root / "home" / ".config"),
         }
+        self._saved_env = {key: os.environ.get(key) for key in self.env}
         for key, value in self.env.items():
-            import os
             os.environ[key] = value
         self.module = ap
 
     def cleanup(self):
         for key in self.env:
-            import os
-            os.environ.pop(key, None)
+            previous = getattr(self, '_saved_env', {}).get(key)
+            if previous is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = previous
         self.tmp.cleanup()
 
     def write_model(self, document):

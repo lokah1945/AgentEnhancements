@@ -11,7 +11,7 @@ local-llm/
 ├── prompts/                     # Prompt templates (source-controlled)
 │   ├── system.md                # System prompt for capability selector
 │   ├── intent-extraction.md     # Intent extraction template
-│   └── capability-selection.md  # Capability selection template (2 rounds)
+│   └── capability-selection.md  # Capability selection template (one function call)
 ├── schemas/                     # JSON schemas (source-controlled)
 │   ├── intent.schema.json       # Intent extraction schema
 │   └── capability-selection.schema.json  # Capability selection schema
@@ -45,17 +45,17 @@ local-llm/
 
 1. Install Ollama: `curl -fsSL https://ollama.com/install.sh | sh`
 2. Start Ollama: `ollama serve`
-3. Pull default model: `ollama pull functiongemma:270m`
+3. Pull default model: `ollama pull qwen3:0.6b`
 4. Configure Mode 3 in `ui.api.json`:
    ```json
    "preflight": {
      "mode": 3,
      "provider": "ollama",
      "endpoint": "http://127.0.0.1:11434",
-     "model": "functiongemma:270m",
+     "model": "qwen3:0.6b",
      "device": "cpu",
-     "context_length": 1024,
-     "max_output_tokens": 256
+     "context_length": 2048,
+     "max_output_tokens": 128
    }
    ```
 
@@ -63,10 +63,10 @@ local-llm/
 
 | Model | Size | Use Case |
 |-------|------|----------|
-| functiongemma:270m | ~150MB | Default - optimized for function calling |
-| functiongemma:1b | ~600MB | Better accuracy |
+| qwen3:0.6b | ~400MB | Default - 5/8 valid within the 15 s hook deadline on CPU (median 10 s) |
+| hf.co/ajvikram/toolcall-2b-gguf:Q4_K_M | ~1.3GB | Always valid, but 34-62 s on CPU (GPU only) |
+| functiongemma:270m | ~150MB | Fast, but returned invalid arguments in testing (0/4) |
 | gemma3:270m | ~170MB | Good structured output |
-| qwen3:0.6b | ~400MB | Fast, efficient |
 | qwen2.5:0.5b | ~350MB | Lightweight |
 
 ## CPU-Only Deployment

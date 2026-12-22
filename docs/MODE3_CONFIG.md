@@ -11,6 +11,11 @@ Mode 3 memakai model lokal via Ollama untuk adaptive preflight capability
 selection. Hanya aktif ketika `"preflight": {"mode": 3}` di `ui.api.json`.
 Hanya `mode` yang wajib; semua field lain punya default.
 
+Konsep: Mode 0 adalah baseline (kartu kandidat registry). Mode 1, 2 dan 3
+menjalankan SATU pipeline yang identik; satu-satunya perbedaan adalah model
+yang membuat function call `select_capabilities` (Mode 3 = model lokal via
+Ollama).
+
 ## Struktur Konfigurasi (`preflight_mode3` di `ui.api.json`)
 
 - **`provider`** (string, default `ollama`): harus `ollama`; nilai lain
@@ -20,15 +25,19 @@ Hanya `mode` yang wajib; semua field lain punya default.
   port valid, tanpa kredensial, query atau fragment. Nama host yang
   sekadar resolve ke loopback (`*.nip.io`, `localtest.me`) ditolak.
   Endpoint tidak valid → Mode 0 (`mode3_settings_invalid:endpoint`).
-- **`model`** (string, default `functiongemma:270m`): nama model Ollama;
+- **`model`** (string, default `qwen3:0.6b`): nama model Ollama;
   string kosong memakai default, tipe non-string → Mode 0.
 - **`device`** (string, default `cpu`): `cpu`, `gpu` atau `auto`; nilai
   lain dinormalisasi menjadi `cpu`.
-- **`context_length`** (integer, default 1024): rentang 256–32768.
-- **`max_output_tokens`** (integer, default 32): rentang 32–8192; satu
-  ronde selector tetap dibatasi 24 token.
+- **`context_length`** (integer, default 1024): rentang 256–32768. Request
+  selalu memakai minimal 2048 agar prompt bersama (system, schema tool,
+  intent, 8 kandidat) tidak terpotong.
+- **`max_output_tokens`** (integer, default 128): rentang 128–8192. Satu
+  function call `select_capabilities` dengan 3 id butuh sekitar 60–90 token;
+  nilai lebih kecil (termasuk 24/32 lama) dinaikkan ke 128 saat runtime.
+- **`think`** (boolean, default false): flag `think` Ollama pada call.
 - **`max_deadline_ms`** (integer, default 30000): ceiling seluruh operasi
-  Mode 3. Hook dibatasi 7,2 s; worker mendapat budget penuh.
+  Mode 3. Hook dibatasi 15 s; worker mendapat budget penuh.
 - **`keep_alive`** (integer, default -1): Ollama `keep_alive` (-1 menahan
   runner tetap dimuat).
 - **`idle_threshold`** (integer, default 15): menit tanpa aktivitas
@@ -42,7 +51,7 @@ Integer di luar rentang di-clamp; nilai bukan integer memakai default.
 
 - `deadline_ms` (deprecated): alias lama untuk Mode 3.
 - `max_deadline_ms`: ceiling baru. Hook memakai
-  `min(max_deadline_ms / 1000, 7.2 s)`; worker provisioning memakai
+  `min(max_deadline_ms / 1000, 15 s)`; worker provisioning memakai
   budget `max_deadline_ms` penuh (default 30 s).
 
 ## Alur End-to-End Mode 3
@@ -60,9 +69,12 @@ Setiap prompt, `preflight_context()`:
 4. `_mode3_readiness(config)` → cek cepat `/api/tags` (0,5 s). Jika
    service atau model belum siap: provisioning jalan di background dan
    prompt ini fallback ke Mode 0 (`ollama_provision_failed`).
-5. `run_local_selection()` → satu ronde `/api/chat` dengan JSON schema
-   (`id` ∈ enam kandidat teratas + `none`); tanpa kandidat → abstain
-   tanpa memanggil model.
+5. `run_selection_pipeline()` → pipeline yang sama dengan Mode 1 dan 2:
+   intent ter-redaksi, 8 kandidat (`paged_search`), lalu `OllamaSelector`
+   memanggil `/api/chat` dengan `tools=[select_capabilities]` (function
+   calling; argumen dibaca dari `message.tool_calls[0].function.arguments`);
+   tanpa kandidat → tidak ada panggilan model. `parse_selection()` adalah
+   validator yang sama untuk semua mode.
 6. `build_package()` → resolusi ID ke skill/plugin/mcp/tool.
 7. `render_package()` → konteks terbatas 400 token.
 8. `_touch_lifecycle_used(config)` → `last_used=now`, `ae_loaded=true`.
@@ -95,8 +107,8 @@ Worker loop setiap iterasi:
 - **Auto-config** (`adaptive_preflight.py`): `load_model_config()`
   membaca `preflight_mode3`, mengisi default, dan menolak setelan tidak
   aman (fail closed).
-- **Auto-usage** (`adaptive_preflight.py`): cabang `MODE_LOCAL` di
-  `preflight_context()` memilih kapabilitas saat model siap.
+- **Auto-usage** (`adaptive_preflight.py`): `OllamaSelector` (pipeline bersama)
+  memilih kapabilitas saat model siap.
 - **Idle hibernate** (`mode3_lifecycle.py`): worker membandingkan
   `last_used` dengan `idle_threshold * 60`.
 - **Mode switch off** (`mode3_lifecycle.py`): `notify_mode_change` set
@@ -124,7 +136,7 @@ provisioning background menyentuh jaringan.
 
 - `unified-integration/scripts/adaptive_preflight.py`: entry point
   `preflight_context`, validasi `load_model_config`, validator loopback
-  kanonik, pemanggilan Ollama, fallback Mode 0.
+  kanonik, pipeline bersama Modes 1-3, `OllamaSelector`, fallback Mode 0.
 - `unified-integration/scripts/mode3_auto_provision.py`: provisioning
   Ollama (start/pull, install opt-in) dan cek kesiapan cepat.
 - `unified-integration/scripts/mode3_lifecycle.py`: state JSON

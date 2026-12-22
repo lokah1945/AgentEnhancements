@@ -92,13 +92,13 @@ def test_mode3_max_deadline_ms_parsed_from_temp_config(isolated_api_file):
     assert _mode3_config().max_deadline_ms == 30000
 
 
-def test_mode3_hook_deadline_stays_capped_at_7_2_seconds(monkeypatch):
+def test_mode3_hook_deadline_stays_capped_at_15_seconds(monkeypatch):
     monkeypatch.delenv(ap.ENV_DEADLINE_MS, raising=False)
-    assert ap.MODE3_HOOK_DEADLINE_SECONDS == 7.2
+    assert ap.MODE3_HOOK_DEADLINE_SECONDS == 15.0
     # A 30 s ceiling must not become a 30 s hook timer.
     cfg = _mode3_config(max_deadline_ms=30000, deadline_ms=2000)
-    assert ap.deadline_seconds_for_config(cfg) == 7.2
-    # A smaller ceiling still bounds the hook (min(max/1000, 7.2)).
+    assert ap.deadline_seconds_for_config(cfg) == 15.0
+    # A smaller ceiling still bounds the hook (min(max/1000, 15.0)).
     assert ap.deadline_seconds_for_config(
         _mode3_config(max_deadline_ms=1000)) == 1.0
 
@@ -133,7 +133,7 @@ def test_idle_threshold_is_parsed_and_clamped_to_minutes():
 def test_mode3_schema_defaults_for_omitted_keys():
     """Omitted Mode 3 keys use the documented schema defaults."""
     cfg = ap.load_model_config({"preflight": {"mode": 3}})
-    assert cfg.max_output_tokens == 32
+    assert cfg.max_output_tokens == ap.MODE3_DEFAULT_OUTPUT_TOKENS == 128
     assert cfg.max_deadline_ms == 30000
     assert ap.mode3_provisioning_budget_seconds(cfg) == 30.0
 
@@ -149,7 +149,7 @@ def test_legacy_mode3_deadline_ms_still_parsed(monkeypatch):
     assert ap.deadline_seconds_for_config(legacy) == 7.2
     # When both are present, max_deadline_ms wins for the Mode 3 hook.
     assert ap.deadline_seconds_for_config(
-        _mode3_config(max_deadline_ms=30000, deadline_ms=2000)) == 7.2
+        _mode3_config(max_deadline_ms=30000, deadline_ms=2000)) == 15.0
 
 
 def test_mode2_deadline_ms_unchanged(monkeypatch):
@@ -167,9 +167,12 @@ def test_mode2_deadline_ms_unchanged(monkeypatch):
 
 
 def test_mode3_env_override_never_exceeds_hook_cap(monkeypatch):
-    """The host's 7.2 s Mode 3 hook cap wins even over the env override."""
+    """The 15 s Mode 3 hook cap wins even over the env override."""
     monkeypatch.setenv(ap.ENV_DEADLINE_MS, "8000")
-    assert ap.deadline_seconds_for_config(_mode3_config()) == 7.2
+    assert ap.deadline_seconds_for_config(_mode3_config()) == 8.0
+    monkeypatch.setenv(ap.ENV_DEADLINE_MS, "600000")
+    assert ap.deadline_seconds_for_config(_mode3_config()) == 15.0
+    monkeypatch.setenv(ap.ENV_DEADLINE_MS, "8000")
     # The worker budget is unaffected: max_deadline_ms is still the full 30 s.
     assert ap.mode3_provisioning_budget_seconds(_mode3_config()) == 30.0
     # Other modes keep the pre-existing 8.0 s env-override ceiling.
@@ -456,10 +459,16 @@ def test_preflight_context_mode3_ready_model(monkeypatch, tmp_path):
         def paged_search(self, prompt, limit=8):
             return {"cards": [{"id": "skill:pdf"}]}
 
+        def set_current_host(self, host):
+            pass
+
     monkeypatch.setattr(ap, '_registry', lambda: _Registry())
+    monkeypatch.setattr(ap, 'retrieve_candidates',
+                        lambda intent, agent, tools=None: [{"id": "skill:pdf", "type": "skill"}])
     monkeypatch.setattr(ap, 'registry_revision', lambda: 'rev')
-    monkeypatch.setattr(ap, 'call_ollama_compatible',
-                        lambda *a, **k: {"id": "skill:pdf"})
+    monkeypatch.setattr(ap.OllamaSelector, 'select',
+                        lambda self, *a, **k: {"decision": "selected",
+                                               "ids": ["skill:pdf"]})
     monkeypatch.setattr(ap, 'build_package',
                         lambda selection, **kw: ([object()], []))
     monkeypatch.setattr(ap, 'render_package',
@@ -588,9 +597,11 @@ def test_preflight_context_mode2_unchanged(monkeypatch, tmp_path):
     monkeypatch.setattr(ml, 'touch_used', lambda *a, **k: calls.append('touch'))
     monkeypatch.setattr(ml, 'ensure_worker', lambda *a, **k: calls.append('ensure'))
     monkeypatch.setattr(ml, 'unload_model', lambda *a, **k: calls.append('unload'))
-    monkeypatch.setattr(ap, 'call_model', lambda *a, **k: {
-        "decision": "selected", "items": [{"id": "skill:pdf"}],
-    })
+    monkeypatch.setattr(ap, 'retrieve_candidates',
+                        lambda intent, agent, tools=None: [{"id": "skill:pdf", "type": "skill"}])
+    monkeypatch.setattr(ap.OpenAICompatibleSelector, 'select',
+                        lambda self, *a, **k: {"decision": "selected",
+                                               "ids": ["skill:pdf"]})
     monkeypatch.setattr(ap, 'build_package', lambda selection, **kw: ([object()], []))
     monkeypatch.setattr(ap, 'render_package', lambda items, revision: 'MODE2-CONTEXT')
 
@@ -625,7 +636,8 @@ def test_preflight_context_mode1_abstains_without_mode3_work(monkeypatch, tmp_pa
 
     assert result.requested_mode == 1
     assert result.effective_mode == 1
-    assert result.context == '[MODE0]'
+    assert result.context.startswith('AgentEnhancements preflight (mode 1)')
+    assert ap.HOST_SELECTION_TOOL in result.context
     assert result.fallback_reason == ''
     assert calls == ['notify']
 
@@ -646,7 +658,10 @@ def test_broken_lifecycle_cannot_break_any_mode(monkeypatch, tmp_path):
     }))
     monkeypatch.setattr(ap, '_get_mode3_lifecycle',
                         lambda: (_ for _ in ()).throw(RuntimeError('broken')))
-    monkeypatch.setattr(ap, 'call_model', lambda *a, **k: {"decision": "abstain"})
+    monkeypatch.setattr(ap, 'retrieve_candidates',
+                        lambda intent, agent, tools=None: [{"id": "skill:pdf", "type": "skill"}])
+    monkeypatch.setattr(ap.OpenAICompatibleSelector, 'select',
+                        lambda self, *a, **k: {"decision": "abstain"})
 
     mode2 = ap.preflight_context('opencode', 'hello world', {}, lambda a,p: '[MODE0]')
     assert mode2.effective_mode == 2
@@ -855,8 +870,11 @@ def test_example_configs_have_canonical_preflight_keys():
         # Mode 3 block should have the production key set and values
         prod_keys = {'provider', 'endpoint', 'model', 'device', 'context_length',
                      'max_output_tokens', 'max_deadline_ms', 'keep_alive', 'idle_threshold'}
-        assert set(mode3.keys()) == prod_keys, f"{path}: preflight_mode3 keys mismatch: {set(mode3.keys())} != {prod_keys}"
-        assert mode3['max_output_tokens'] == 32, f"{path}: max_output_tokens drifted"
+        extra_ok = {'think', 'auto_install'}
+        keys = set(mode3.keys())
+        assert prod_keys <= keys <= prod_keys | extra_ok, f"{path}: preflight_mode3 keys mismatch: {keys} != {prod_keys}"
+        assert mode3['max_output_tokens'] >= ap.MODE3_MIN_OUTPUT_TOKENS, f"{path}: max_output_tokens below the tool-call minimum"
+        assert mode3['model'] == ap.MODE3_DEFAULT_MODEL, f"{path}: example model differs from the code default"
         assert mode3['max_deadline_ms'] == 30000, f"{path}: max_deadline_ms drifted"
         assert mode3['keep_alive'] == -1, f"{path}: keep_alive drifted"
         assert mode3['idle_threshold'] == 15, f"{path}: idle_threshold drifted"
@@ -885,7 +903,16 @@ def test_production_config_validates_with_schema():
         pytest.skip('ui.api.json is gitignored and absent on fresh checkouts')
     schema = json.loads((_REPO_ROOT / 'unified-integration/config/ui.api.schema.json')
                         .read_text(encoding='utf-8'))
-    jsonschema.validate(json.loads(prod_path.read_text(encoding='utf-8')), schema)
+    document = json.loads(prod_path.read_text(encoding='utf-8'))
+    # A legacy user value below the tool-call minimum (e.g. 24) is lifted at
+    # runtime by load_model_config, so it is not a schema error of the file.
+    mode3 = document.get('preflight_mode3')
+    if isinstance(mode3, dict) and isinstance(mode3.get('max_output_tokens'), int):
+        assert ap.load_model_config(document).max_output_tokens >= ap.MODE3_MIN_OUTPUT_TOKENS \
+            or document.get('preflight', {}).get('mode') != 3
+        mode3['max_output_tokens'] = max(mode3['max_output_tokens'],
+                                         ap.MODE3_MIN_OUTPUT_TOKENS)
+    jsonschema.validate(document, schema)
 
 
 def test_docs_mention_max_deadline_ms_and_idle_threshold():
@@ -898,7 +925,7 @@ def test_docs_mention_max_deadline_ms_and_idle_threshold():
         assert 'idle_threshold' in content, f"{doc_name}: missing idle_threshold"
 
     # The deadline paragraph must describe the worker budget and the small hook cap.
-    assert 'min(max_deadline_ms / 1000, 7.2 s)' in adaptive_md
+    assert 'min(max_deadline_ms / 1000, 15.0 s)' in adaptive_md
     assert 'deprecated Mode 3 alias' in adaptive_md
     # Mode 2, not Mode 1, is the custom endpoint.
     assert 'Mode 1 (custom selector' not in config_md

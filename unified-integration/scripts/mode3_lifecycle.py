@@ -225,12 +225,20 @@ def config_fingerprint(snapshot: Dict[str, Any]) -> str:
     Changes when any provisioning-relevant field changes.
     """
     mode3 = snapshot.get('preflight_mode3', {})
+    # Same effective value the hook uses: low configured output budgets are
+    # lifted to the function-call minimum, so raw and live configs agree.
+    try:
+        from adaptive_preflight import MODE3_MIN_OUTPUT_TOKENS as minimum
+    except Exception:  # noqa: BLE001 - fingerprinting must not fail
+        minimum = 128
+    tokens = mode3.get('max_output_tokens', minimum)
+    tokens = max(tokens, minimum) if type(tokens) is int else minimum
     # Include all fields that affect model provisioning or runner behavior
     key_parts = [
         mode3.get('endpoint', ''),
         mode3.get('model', ''),
         str(mode3.get('context_length', 1024)),
-        str(mode3.get('max_output_tokens', 32)),
+        str(tokens),
         str(mode3.get('device', 'cpu')),
         str(mode3.get('keep_alive', -1)),
     ]
@@ -244,7 +252,7 @@ def _fingerprint_from_config(config: Any) -> str:
         'endpoint': getattr(config, 'endpoint', ''),
         'model': getattr(config, 'model', ''),
         'context_length': getattr(config, 'context_length', 1024),
-        'max_output_tokens': getattr(config, 'max_output_tokens', 32),
+        'max_output_tokens': getattr(config, 'max_output_tokens', 128),
         'device': getattr(config, 'device', 'cpu'),
         'keep_alive': getattr(config, 'keep_alive', -1),
     }})
@@ -406,7 +414,7 @@ def ensure_worker(config: Any, state_dir: Optional[Path] = None) -> bool:
         env['MODE3_WORKER_MAX_DEADLINE_MS'] = str(getattr(config, 'max_deadline_ms', 30000))
         env['MODE3_WORKER_AUTO_INSTALL'] = str(getattr(config, 'auto_install', False)).lower()
         env['MODE3_WORKER_CONTEXT_LENGTH'] = str(getattr(config, 'context_length', 1024))
-        env['MODE3_WORKER_MAX_OUTPUT_TOKENS'] = str(getattr(config, 'max_output_tokens', 32))
+        env['MODE3_WORKER_MAX_OUTPUT_TOKENS'] = str(getattr(config, 'max_output_tokens', 128))
         env['MODE3_WORKER_DEVICE'] = str(getattr(config, 'device', 'cpu'))
         env['MODE3_WORKER_KEEP_ALIVE'] = str(getattr(config, 'keep_alive', -1))
 
@@ -618,7 +626,7 @@ def worker_loop(once: bool = False, state_dir: Optional[Path] = None) -> None:
         # Read config from environment
         config = _WorkerConfig(
             endpoint=os.environ.get('MODE3_WORKER_ENDPOINT', 'http://127.0.0.1:11434'),
-            model=os.environ.get('MODE3_WORKER_MODEL', 'functiongemma:270m'),
+            model=os.environ.get('MODE3_WORKER_MODEL', 'qwen3:0.6b'),
             idle_threshold=int(os.environ.get(
                 'MODE3_WORKER_IDLE_THRESHOLD', str(DEFAULT_IDLE_THRESHOLD_MIN))),
             max_deadline_ms=int(os.environ.get(

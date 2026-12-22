@@ -128,8 +128,8 @@
           "type": "integer",
           "minimum": 100,
           "maximum": 8000,
-          "default": 2000,
-          "description": "Deadline in milliseconds for Mode 2 (default: 2000)"
+          "default": 6000,
+          "description": "Deadline in milliseconds for the Mode 2 selector call (default: 6000)"
         }
       },
       "additionalProperties": false,
@@ -150,7 +150,7 @@
         },
         "model": {
           "type": "string",
-          "description": "Ollama model name (auto: functiongemma:270m)"
+          "description": "Ollama model name (auto: qwen3:0.6b)"
         },
         "device": {
           "type": "string",
@@ -163,14 +163,14 @@
           "minimum": 256,
           "maximum": 32768,
           "default": 1024,
-          "description": "Context length for Mode 3"
+          "description": "Context length for Mode 3. The request always uses at least 2048 so the shared prompt (system, tool schema, intent and 8 candidates) is never truncated."
         },
         "max_output_tokens": {
           "type": "integer",
-          "minimum": 32,
+          "minimum": 128,
           "maximum": 8192,
-          "default": 32,
-          "description": "Max output tokens for Mode 3"
+          "default": 128,
+          "description": "Max output tokens for the Mode 3 select_capabilities function call (a call with 3 typed ids needs ~60-90 tokens). Values below 128, including legacy 24 or 32, are raised to 128 at runtime."
         },
         "deadline_ms": {
           "type": "integer",
@@ -184,7 +184,12 @@
           "minimum": 100,
           "maximum": 600000,
           "default": 30000,
-          "description": "Ceiling in milliseconds for the whole Mode 3 operation; the hook uses at most 7.2 s and the provisioning worker gets the full budget (default: 30000)"
+          "description": "Ceiling in milliseconds for the whole Mode 3 operation; the hook uses at most 15.0 s and the provisioning worker gets the full budget (default: 30000)"
+        },
+        "think": {
+          "type": "boolean",
+          "default": false,
+          "description": "Ollama think flag sent with the function call; false (default) disables reasoning so the token budget goes to the call"
         },
         "idle_threshold": {
           "type": "integer",

@@ -141,9 +141,8 @@ class RuntimeTests(unittest.TestCase):
             {"context": legacy, "fallback": legacy},
         )
 
-        fixture = SelectorFixture([SelectorFixture.selection("selected", items=[
-            {"id": "capability:memory"},
-        ])])
+        fixture = SelectorFixture([SelectorFixture.tool_call(
+            "selected", ["skill:skill-security-audit"])])
         self.addCleanup(shutil.rmtree, fixture.ca.parent)
         self.addCleanup(fixture.stop)
         self.api_file.write_text(json.dumps({
@@ -161,7 +160,7 @@ class RuntimeTests(unittest.TestCase):
                  "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"},
         )
         self.assertIn("preflight: selected capability package", result["context"])
-        self.assertIn("capability:memory", result["context"])
+        self.assertIn("skill:skill-security-audit", result["context"])
         self.assertEqual(result["fallback"], legacy)
         self.assertEqual(len(fixture.requests), 1)
 
@@ -425,10 +424,13 @@ class NativeConfigurationTests(unittest.TestCase):
         self.assertIn("first-stop", json.dumps(stop[0]))
         self.assertIn("runtime.py", json.dumps(stop[1]))
         self.assertIn("second-stop", json.dumps(stop[2]))
-        implicit = {key: value for key, value in self.env.items() if key != "AGENT_ENHANCEMENTS_API_FILE"}
-        rc, _, err = run([sys.executable, str(UI_DIR / "scripts/native-integration.py"),
-                          "--agent", "codex"], env=implicit)
-        self.assertEqual(rc, 0, err)
+        # Truly unset: the runner itself exports an isolated API file.
+        implicit = {**os.environ, **self.env}
+        implicit.pop("AGENT_ENHANCEMENTS_API_FILE", None)
+        proc = subprocess.run([sys.executable, str(UI_DIR / "scripts/native-integration.py"),
+                               "--agent", "codex"], env=implicit, capture_output=True,
+                              text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
         command = json.loads(path.read_text())["hooks"]["Stop"][1]["hooks"][0]["command"]
         self.assertIn(f"AGENT_ENHANCEMENTS_API_FILE={UI_DIR.parent / 'ui.api.json'}", command)
         self.assertIn("second-stop", json.dumps(json.loads(path.read_text())["hooks"]["Stop"][2]))

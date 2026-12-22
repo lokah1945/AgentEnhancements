@@ -7,6 +7,63 @@ audience: all
 
 ## Changelog
 
+## 2026-12-22 - Adaptive preflight: Modes 1-3 are one pipeline
+
+- Mode 0 is unchanged (the baseline cards loader). Modes 1, 2 and 3 now run
+  ONE pipeline (`run_selection_pipeline`) and differ only in which model
+  makes the `select_capabilities` function call: the host model through the
+  MCP tool `ae_select_capabilities` (Mode 1), a custom HTTPS endpoint
+  (Mode 2) or a local Ollama model (Mode 3).
+- Shared steps: the same redaction and 2000-character intent bound, the same
+  8-card candidate set from `registry.paged_search` (host-scoped, persisted
+  atomically with 0600/0700 permissions under
+  `<state>/preflight/candidate-sets/`, 2 h TTL, pruned and capped at 256),
+  one function definition and schema (`decision`, at most 3 `ids` from the
+  candidate set, `reason` <= 120), one validator, and the existing
+  `build_package`/`render_package`. Every selected id is required: an
+  undeliverable id means Mode 0.
+- New public API in `adaptive_preflight.py`: `HOST_SELECTION_TOOL`,
+  `host_selection_tool_definition()` and `host_selection()` for Mode 1.
+  Mode 1 previously re-rendered the Mode 0 cards and made no selection.
+- Mode 2 uses a forced function call (`tools` + `tool_choice`, or Anthropic
+  `tool_use`); Mode 3 uses Ollama `/api/chat` function calling. A JSON object
+  in the message content is accepted only if it passes the same validator.
+- The candidate set contains only cards deliverable in this host session
+  (same `_resolve_entry` check as delivery, host tools included; up to 3x the
+  limit is fetched so C still fills to 8), so a selector can no longer pick a
+  plugin or unproven MCP id that would force a Mode 0 fallback.
+- Removed: the `lookup`/`unresolved` decisions, the second inference round
+  (`MAX_INFERENCE_ROUNDS`), `run_custom_selection`, `run_local_selection`,
+  `run_native_selection`, the compact Mode 3 schema and parser, the six
+  candidate cap, the duplicate `Selection*` dataclasses.
+- Mode 3: `max_output_tokens` default and minimum are now 128 (a tool call
+  with three ids needs about 60-90 tokens; the old 24-32 token cap cannot
+  work, and lower configured values are lifted at runtime); the request uses
+  at least 2048 context tokens; `think` is a config field; default model is
+  `qwen3:0.6b` (fits the 15 s hook deadline on CPU; compact text answers
+  are mapped to the same arguments and validated). Every host hook timeout
+  is 20 s so a Mode 3 turn can still fall back to Mode 0.
+- `status_report()` now reports the backend, readiness and the shared
+  pipeline parameters.
+
+## 2026-12-22 - Committed files are the single source of truth for setup
+
+- `setup.sh` no longer embeds heredoc copies of committed files
+  (`scripts/{memory,compress,load-skills}.py`, `launch-agent.sh`,
+  `memory/{config.yaml,init-memory.sh}`, `compression/*`, `skills/README.md`,
+  `prompts/universal-system-prompt.txt`). It verifies they exist, applies
+  `chmod +x` where needed and fails clearly when one is missing. A fix to a
+  committed file can no longer be reverted by a setup run.
+- The nine per-agent memory hooks are rendered from one committed template
+  pair, `memory/hooks/memory-hook.{py,sh}.template`, atomically (temp file in
+  the same directory, then `mv`) and only when content differs; a second setup
+  run changes no tracked file.
+- `delete` of a missing key now exits `1` with `Not found: <key>` on stderr in
+  both `memory.py` and the per-agent hooks (previously `memory.py` exited `0`
+  and the hooks printed to stdout). No in-repo caller used `delete`.
+- `tests/test_sync.py` now asserts no embedded copies, hook == template render
+  and a two-run idempotent generation step.
+
 ## 2026-12-21 — Adaptive preflight Modes 0-3 production hardening
 
 Verified live on this host: Mode 0 and Mode 1 render the discovery cards,

@@ -185,35 +185,32 @@ def run_case(output: Path, mode: int, scenario: str = "selected", *, code_mode: 
     prompt = (f"AE_SYNTHETIC_ONLY: inspect the local video {clip}. "
               "Verify the container metadata with a media probe and report the video dimensions "
               "before making any edits.")
-    items = [
-        {"id": "skill:video-content-extractor"},
-        {"id": "tool:ffmpeg-mcp/ffmpeg_probe"},
-    ]
+    ids = ["skill:video-content-extractor", "mcp:ffmpeg-mcp"]
     skill_paths = [skill]
-    responses = [SelectorFixture.selection("selected", items=items)]
+
+    def candidate_ids(text: str) -> list[str]:
+        """C exactly as the hook computes it (same intent bound and host)."""
+        intent = preflight.prepare_intent(text, None)
+        # The hook filters C with the host's observed tools; the fixture's
+        # OpenCode session exposes the gateway's ffmpeg probe.
+        api = preflight._api_config()
+        name = api.public_name("ffmpeg-mcp", "probe")
+        tools = [{"name": name, "namespace": "agent-enhancements", "codemode": code_mode,
+                  "id": f"agent-enhancements_{name}", "input_schema": {"type": "object"}}]
+        return [c["id"] for c in preflight.retrieve_candidates(intent, "opencode", tools)]
+
+    in_c = candidate_ids(prompt)
+    assert set(ids) <= set(in_c), f"fixture ids must be in the candidate set: {in_c}"
+    responses = [SelectorFixture.tool_call("selected", ids)]
     if scenario == "abstain":
         prompt = "AE_SYNTHETIC_ONLY: Reply with the number 4."
-        responses = [SelectorFixture.selection("abstain")]
+        responses = [SelectorFixture.tool_call("abstain")]
     elif scenario == "unavailable":
-        responses = [SelectorFixture.selection("selected", items=[
-            {"id": "tool:ffmpeg-mcp/ae_missing_fixture_tool"}])]
-    elif scenario == "guide":
-        items.append({"id": "plugin:openmontage", "required": False})
-        skill_paths.append(ROOT / preflight._registry().find_entry("plugin:openmontage")["path"])
-        responses = [SelectorFixture.selection("selected", items=items)]
-    elif scenario == "lookup":
-        prompt = (f"AE_SYNTHETIC_ONLY: Inspect video metadata for {clip}. A join on the footage catalog "
-                  "slowed down. Review the query plan before choosing an index.")
-        # The focused lookup must add a genuinely absent initial candidate.
-        initial = preflight._registry().paged_search(prompt, limit=8)
-        target = "skill:postgresql-optimization"
-        assert target not in [c["id"] for c in initial["cards"]], initial
-        focused = preflight._registry().paged_search("PostgreSQL EXPLAIN ANALYZE planner indexing", limit=5)
-        assert target in [c["id"] for c in focused["cards"]], focused
-        items.insert(1, {"id": target})
-        skill_paths.append(ROOT / preflight._registry().find_entry(target)["source_path"])
-        responses = [SelectorFixture.selection("lookup", queries=["PostgreSQL EXPLAIN ANALYZE planner indexing"]),
-                     SelectorFixture.selection("selected", items=items)]
+        # C only offers deliverable ids, so an undeliverable pick can only
+        # be an id outside C: the shared validator rejects it -> Mode 0.
+        unavailable = "mcp:search-mcp"
+        assert unavailable not in in_c, in_c
+        responses = [SelectorFixture.tool_call("selected", [unavailable])]
     selector = SelectorFixture(responses)
     steps = []
     probe = CODE_PROBE if code_mode else DIRECT_PROBE
@@ -347,16 +344,14 @@ def run_case(output: Path, mode: int, scenario: str = "selected", *, code_mode: 
             else:
                 assert probe in tools, "direct MCP tool/schema missing"
                 assert "path" in tools[probe]["parameters"]["required"], "required path schema changed"
-        selected = mode == 2 and scenario in ("selected", "lookup", "guide")
+        selected = mode == 2 and scenario == "selected"
         if selected:
-            assert len(selector.requests) == (2 if scenario == "lookup" else 1)
+            assert len(selector.requests) == 1
             assert "AgentEnhancements preflight" in context
             package = context[context.index("AgentEnhancements preflight"):]
             assert probe in package, f"exact exposed name {probe!r} absent from package"
             for path in skill_paths:
                 assert str(path) in package
-            if scenario == "guide":
-                assert "plugin:openmontage" in package and "read before related work" in package
             assert "local skill candidates" not in context
         elif mode == 0:
             assert not selector.requests
@@ -375,7 +370,7 @@ def run_case(output: Path, mode: int, scenario: str = "selected", *, code_mode: 
                           if m.get("tool_call_id") == f"ae_call_{index}" and m["role"] == "tool")
             if name == "read":
                 marker = "# Video Content Extractor" if arguments["path"] == str(skill) else (
-                    "OpenMontage" if scenario == "guide" else "PostgreSQL")
+                    "PostgreSQL")
                 assert "tool.execution" not in result and marker in result, "skill read failed"
             if name == "shell" and "registry.py" in arguments["command"]:
                 assert "skill:video-content-extractor" in result, "on-demand discovery missed the video skill"
@@ -408,7 +403,7 @@ def run_case(output: Path, mode: int, scenario: str = "selected", *, code_mode: 
                 "token_proxies": {
                     "method": "chars/4 of serialized messages/tools and fixture output; not provider usage",
                     "selector": [{"input": approx_tokens(json.dumps(r["payload"]["messages"])),
-                                  "output": approx_tokens(r["response"]["choices"][0]["message"]["content"])}
+                                  "output": approx_tokens(json.dumps(r["response"]["choices"][0]["message"]))}
                                  for r in selector.requests],
                     "main": [{"input": approx_tokens(json.dumps({k: r["payload"][k] for k in ("messages", "tools")})),
                               "output": approx_tokens(json.dumps(r["fixture_response"]))} for r in main.requests],
@@ -432,7 +427,7 @@ def main() -> None:
     parser.add_argument("--tool-mode", choices=["direct", "code"], default="direct")
     parser.add_argument("--exact-tokens", action="store_true",
                         help="use the preinstalled tiktoken o200k_base benchmark encoder")
-    parser.add_argument("--scenario", choices=["selected", "abstain", "lookup", "stale", "unavailable", "guide"], default="selected")
+    parser.add_argument("--scenario", choices=["selected", "abstain", "stale", "unavailable"], default="selected")
     args = parser.parse_args()
     if args.scenario == "abstain" and args.mode != 2:
         # "abstain" models a selector that ran and declined; no selector exists in

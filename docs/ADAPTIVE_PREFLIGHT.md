@@ -1,77 +1,142 @@
 ---
 title: Adaptive Preflight Capability Selection
-version: 1.7
-last_updated: 2026-12-21
+version: 2.0
+last_updated: 2026-12-22
 audience: users, maintainers
 ---
 
 ## Adaptive Preflight Capability Selection
 
 Implementation of the 2026-11-19 architecture review
-("Audit Arsitektur Pemilihan Capability", roadmap stage 1: one shared
-handler with fixtures). The runtime hook can now delegate capability
-selection to an isolated selector before the main agent's first
+("Audit Arsitektur Pemilihan Capability"). The runtime hook can delegate
+capability selection to an isolated selector before the main agent's first
 inference, instead of only listing heuristic candidates.
 
-### Implementation status
+### Concept
 
-Modes 0-3 are implemented and aligned with CONTRACT §8.5 (version 2.5):
+- **Mode 0 is the original baseline**: the registry's candidate cards loader
+  (`runtime.skill_context`, the `fallback` argument of `preflight_context`).
+  It is byte-identical to the pre-preflight behavior, reads no credentials,
+  imports no SDK and opens no socket.
+- **Modes 1, 2 and 3 run ONE identical pipeline.** The only difference is
+  which model makes the selection function call (tool call):
+  - **Mode 1** - the host agent's own native model (Claude Code, Codex,
+    OpenCode, Hermes, ...). AE makes no model call; the host model calls the
+    MCP tool `ae_select_capabilities`.
+  - **Mode 2** - a custom HTTPS endpoint (OpenAI-compatible, e.g.
+    OpenRouter, or Anthropic-compatible).
+  - **Mode 3** - a local model via Ollama (loopback only).
+- **Any failure falls back to Mode 0**, the effective mode is reported, and
+  the hook never raises.
 
-- **Mode 0** = disabled (default)
-- **Mode 1** = native: the host agent's own model selects
-- **Mode 2** = custom OpenAI- or Anthropic-compatible HTTPS endpoint
-- **Mode 3** = local LLM via Ollama (loopback only)
+`VALID_MODES` is `(0, 1, 2, 3)`: four implemented modes.
 
-`VALID_MODES` is `(0, 1, 2, 3)`. Historical note: AE-003 (2026-11-25) used
-Mode 1 for the custom endpoint; the 2026-12-03 restructure moved it to
-Mode 2 and made Mode 1 the native host mode.
+### The shared pipeline
 
-### Model
+`adaptive_preflight.run_selection_pipeline` (Modes 1-3):
 
-One selector role, four implemented modes, one validated package:
+1. **Intent.** `api_config.redact` (plus removal of the Mode 2 key string)
+   and the same `MAX_INTENT_CHARS` (2000) bound for every mode.
+2. **Candidate set C.** `registry.paged_search` (up to 3x `CANDIDATE_LIMIT`
+   cards, in bounded pages), host-scoped through
+   `registry.set_current_host(agent)`, filtered to what is deliverable in
+   this host session and cut to `CANDIDATE_LIMIT = 8`. A card stays only if the
+   resolution `build_package` uses (`_resolve_entry`, required, with the hook's
+   host tools) proves it with cheap local checks (no network): skills need a
+   readable SKILL.md, MCP servers need observed host tools, built-in
+   capabilities are always deliverable, and plugin ids never are (no runtime
+   entry point is proven), so the selector cannot pick something that would
+   force a Mode 0 fallback. `deliver_selection` re-checks at delivery time. C is persisted atomically (0600 file
+   in a 0700 directory) under
+   `<state root>/preflight/candidate-sets/<token>.json`, together with the
+   host tools observed in the hook event (the delivery proof) and the
+   registry revision. The token is an opaque `cs-<24 hex>` sha256 prefix over
+   (agent, intent, ids, minute bucket); the intent itself is not stored.
+   Entries expire after 2 h; expired entries are pruned and the count is
+   capped at 256 on every write. This happens for every mode.
+3. **Selection function**, one definition for all modes:
 
-- **Mode:** 0 - disabled (default)
-  - **Who assigns:** The hook uses the existing loader.
-  - **Model used by the selector:** None: the main agent decides from the
-    candidate cards.
+   ```json
+   {"name": "select_capabilities",
+    "description": "Choose the AgentEnhancements capabilities this task needs from the candidate list, or abstain when ordinary tools are enough.",
+    "parameters": {"type": "object", "additionalProperties": false,
+      "required": ["decision"],
+      "properties": {
+        "decision": {"type": "string", "enum": ["selected", "abstain"]},
+        "ids": {"type": "array", "uniqueItems": true, "maxItems": 3,
+                "items": {"type": "string", "enum": ["<the ids of C>"]}},
+        "reason": {"type": "string", "maxLength": 120}}}}
+   ```
 
-- **Mode:** 1 - native (host agent model)
-  - **Who assigns:** The host agent's own model (Claude Code, Codex,
-    OpenCode, Hermes), inside its normal turn.
-  - **What AE does:** No selector call and no egress. The hook renders the
-    same bounded candidate cards as Mode 0 and reports effective Mode 1;
-    the host model chooses from them.
-  - **No extra config needed.**
+   The arguments are deliberately flat so sub-1B local models can fill them.
+   One shared system instruction (`SELECTOR_SYSTEM`) is sent to every
+   backend; Mode 1's directive repeats the same rules in host-directed words.
+4. **Selector backend**, one small class each with the same interface
+   `select(intent, candidates, tool_def, deadline) -> arguments`:
+   `OpenAICompatibleSelector`, `AnthropicCompatibleSelector` (Mode 2) and
+   `OllamaSelector` (Mode 3). In Mode 1 the host model makes the call.
+5. **Validation.** One parser (`parse_selection`) for all modes: decision
+   enum; ids unique strings, each in C, at most `MAX_SELECTED = 3`; reason
+   at most 120 characters; no unknown fields. Anything else is a
+   `PreflightError` and a Mode 0 fallback.
+6. **Resolution, delivery proof and render.** `build_package` and
+   `render_package` (400-token budget, registry-revision re-check). Every
+   selected id is required: one undeliverable id means Mode 0, never silent
+   partial output.
+7. **Result.** Modes 2 and 3 inject the package; `abstain` injects nothing.
+   Mode 1 injects the cards plus a directive with effective mode 1, and the
+   package is the result of the `ae_select_capabilities` tool call.
 
-- **Mode:** 2 - custom (HTTPS endpoint)
-  - **Who assigns:** The AE hook calls the user-configured endpoint.
-  - **Model used by the selector:** The endpoint/sdk/model/api_key_ref in the
-    `ui.api.json` `preflight_mode2` section, validated when loaded.
+Per-mode deadlines are backend latency parameters, not pipeline differences:
+Mode 1 2 s (no model call), Mode 2 6 s, Mode 3 15 s.
 
-- **Mode:** 3 - local LLM via Ollama
-  - **Who assigns:** The AE hook calls a local Ollama instance.
-  - **Model used by the selector:** The local model configured in
-    `preflight_mode3` (default: `functiongemma:270m`).
-  - **Endpoint:** `http://127.0.0.1:11434` (default, loopback only).
-  - **Provisioning:** A detached lifecycle worker starts the service and
-    pulls the model in the background (installing Ollama requires
-    `auto_install: true`); the prompt path itself never blocks on it.
-  - **No API key required.**
+### Mode 1: the host model makes the call
 
-The selector never executes anything and never sees history, tool
-payloads, memory, observations or credentials. Its input is the task
-intent (bounded), a compact catalog view, and - on request - focused
-lookup pages served by the local registry. Its output is a small JSON
-document that names typed registry IDs. AgentEnhancements then:
+The hook renders the candidate set as cards (`- <typed id>: <summary>`, the
+same text the Mode 2/3 backends receive) and a short directive:
 
-1. resolves every ID to its canonical entry (exact typed-ID match),
-2. proves delivery (readable skill references, exact tools observed in the
-   current host session, built-ins),
-3. renders one bounded package for the main agent, inside the same
-   UserPromptSubmit slot the legacy cards occupied (400 tokens).
+```
+AgentEnhancements preflight (mode 1): candidate capabilities (registry rev ...):
+- skill:postgresql: ...
+Select: call MCP tool ae_select_capabilities once with candidate_set="cs-..." and
+decision "selected" with ids (at most 3, ...) ... or decision "abstain" ...
+```
 
-The main agent keeps every decision and every permission: preflight
-only prepares guidance and names; execution stays with the host.
+`adaptive_preflight.host_selection(arguments, *, agent="")` is the tool
+body (wired into the MCP gateway; `host_selection_tool_definition()` is its
+MCP definition: the shared schema plus a required `candidate_set` string,
+ids as plain strings with membership in C enforced at validation). It
+never raises, does no network I/O and returns
+`{"ok": bool, "context": str, "error": str}`:
+
+- unknown, malformed or expired token: `ok=false` with an error telling the
+  host model to continue with the cards it already has;
+- invalid selection (including ids outside C): `ok=false`;
+- `abstain`: `ok=true`, empty context;
+- success: `ok=true` and the same package Modes 2 and 3 would inject.
+
+`agent` is only an annotation (the gateway passes the MCP client's raw
+name); the host used for filtering and delivery proof is the one stored with
+the candidate set by the hook.
+
+### Implementation of each mode
+
+- **Mode 0** - disabled (default). The legacy loader only.
+- **Mode 1** - native (host agent model). No extra config. No egress.
+- **Mode 2** - custom endpoint from `preflight_mode2` (endpoint, sdk, model,
+  api_key_ref), validated when loaded.
+- **Mode 3** - local Ollama from `preflight_mode3` (default model
+  `qwen3:0.6b`), endpoint `http://127.0.0.1:11434` (loopback only).
+  A detached lifecycle worker starts the service and pulls the model in the
+  background (installing Ollama requires `auto_install: true`); the prompt
+  path never blocks on it. No API key.
+
+The selector never executes anything and never sees history, tool payloads,
+memory, observations or credentials. Its input is the bounded, redacted task
+intent and the eight candidate cards.
+
+The main agent keeps every decision and every permission: preflight only
+prepares guidance and names; execution stays with the host.
 
 ### Configuration
 
@@ -79,23 +144,18 @@ The `preflight` section of the private, ignored `<checkout>/ui.api.json`
 (the single AE configuration file, see [configuration](CONFIGURATION.md)):
 
 **Recommended layout:** the `preflight` section holds only `mode`;
-mode-specific settings live in `preflight_mode2` (Mode 2) and
-`preflight_mode3` (Mode 3).
+mode-specific settings live in `preflight_mode2` and `preflight_mode3`.
 
 ```json
 "preflight": {"mode": 0}
 ```
 
 ```json
-"preflight": {
-  "mode": 1
-}
+"preflight": {"mode": 1}
 ```
 
 ```json
-"preflight": {
-  "mode": 2
-},
+"preflight": {"mode": 2},
 "preflight_mode2": {
   "endpoint": "https://openrouter.ai/api/v1",
   "sdk": "openai",
@@ -106,18 +166,17 @@ mode-specific settings live in `preflight_mode2` (Mode 2) and
 ```
 
 ```json
-"preflight": {
-  "mode": 3
-},
+"preflight": {"mode": 3},
 "preflight_mode3": {
   "provider": "ollama",
   "endpoint": "http://127.0.0.1:11434",
-  "model": "functiongemma:270m",
+  "model": "qwen3:0.6b",
   "device": "cpu",
-  "context_length": 1024,
-  "max_output_tokens": 32,
+  "context_length": 2048,
+  "max_output_tokens": 128,
   "max_deadline_ms": 30000,
   "keep_alive": -1,
+  "think": false,
   "idle_threshold": 15
 }
 ```
@@ -135,21 +194,27 @@ present.
 - **`api_key_ref`** (default `PREFLIGHT_API_KEY`): reference into
   `api_keys`.
 - **`deadline_ms`** (default 6000): selector deadline in milliseconds
-  (100-8000). Remote selectors with a strict JSON schema typically answer
-  in 3-5 s; reasoning-only or free-tier models may not answer in time and
-  then fall back to Mode 0 (`timeout` or `empty_response`).
+  (100-8000). A model that cannot answer a forced function call in time
+  falls back to Mode 0 (`timeout` or `empty_response`).
 
 #### Mode 3 field reference (`preflight_mode3`)
 
 - **`provider`** (default `ollama`): must be `ollama`.
 - **`endpoint`** (default `http://127.0.0.1:11434`): loopback only.
-- **`model`** (default `functiongemma:270m`): Ollama model name.
+- **`model`** (default `qwen3:0.6b`): Ollama model name.
 - **`device`** (default `cpu`): `cpu`, `gpu` or `auto`.
-- **`context_length`** (default 1024): context window, 256-32768.
-- **`max_output_tokens`** (default 32): 32-8192; one selector round is
-  capped at 24.
-- **`max_deadline_ms`** (default 30000): provisioning budget for the
-  worker; the hook is capped at 7200.
+- **`context_length`** (default 1024): 256-32768. The request uses at least
+  2048 (`MODE3_MIN_CONTEXT_LENGTH`): the shared prompt (system, tool schema,
+  intent, 8 candidates) measures 600-800 tokens and would be truncated
+  otherwise.
+- **`max_output_tokens`** (default 128): 128-8192. A `select_capabilities`
+  call with three ids needs about 60-90 tokens, so the old 24-32 token cap
+  cannot work; smaller configured values (including the legacy 24 and 32)
+  are lifted to 128 at runtime instead of breaking selection.
+- **`think`** (default false): the Ollama `think` flag sent with the call.
+- **`max_deadline_ms`** (default 30000): ceiling for the whole operation;
+  the hook uses at most 15 s and the provisioning worker gets the full
+  budget.
 - **`keep_alive`** (default -1): Ollama `keep_alive` (-1 pins the runner).
 - **`idle_threshold`** (default 15): idle minutes before hibernate,
   1-1440.
@@ -157,26 +222,19 @@ present.
 
 #### Mode 3 runtime (local Ollama)
 
-A CPU-only 270M model cannot serve the full two-round catalog protocol.
-Mode 3 therefore uses a compact single-round path:
-
-- The registry returns the six lexically ranked candidate IDs for the
-  prompt; the model sees only those typed IDs, never catalog summaries.
-- The request uses Ollama structured outputs with a real JSON schema:
-  `id` is an enum of the candidate IDs plus `none`. The schema is what
-  fixes the 270M model's tendency to echo the prompt's placeholder JSON.
-  `id=none` (or an explicit `decision=abstain`) means ordinary tools are
-  enough.
-- `num_ctx` is `context_length` (default 1024) and `num_predict` is capped
-  at 24, so the runner is not reloaded between the selector and later
-  prompts. `keep_alive: -1` pins the runner.
+- Ollama `/api/chat` with `tools=[{type: function, function: <the shared
+  definition>}]` (function calling, no `format`). The arguments are read from
+  `message.tool_calls[0].function.arguments`. For models that ignore tools, a
+  JSON object in the message content is accepted only if it passes the same
+  validator.
+- Loopback only, no redirects, no proxy for loopback targets, size caps.
+- `num_ctx` is at least 2048, `num_predict` at least 128, `keep_alive: -1`
+  pins the runner.
 - Readiness uses `/api/tags` only (0.5 s timeout). A missing service or
-  model starts one daemon provisioning thread and returns immediately;
-  the prompt falls back to Mode 0 while service start/pull (and install
-  only with `auto_install: true`) continues in the background. There is
-  no 1-token chat probe on the prompt path.
-- The deadline starts after readiness, so provisioning cannot consume the
-  selector's budget.
+  model starts one daemon provisioning thread and returns immediately; the
+  prompt falls back to Mode 0 while service start/pull (and install only with
+  `auto_install: true`) continues in the background. The deadline starts
+  after readiness, so provisioning cannot consume the selector's budget.
 
 Rules (enforced by `scripts/adaptive_preflight.py` and its tests):
 
@@ -190,42 +248,40 @@ Rules (enforced by `scripts/adaptive_preflight.py` and its tests):
   fail closed.
 - Mode 2 additionally requires `endpoint` (an HTTPS base URL without
   credentials or fragments), `sdk` (`openai` or `anthropic`), a non-empty
-  `model` and an `api_key_ref` naming an `api_keys` reference (default
-  `PREFLIGHT_API_KEY`). These are validated when the configuration loads:
-  any invalid field runs Mode 0 with `mode2_settings_invalid:<field>`, so
-  a key is never sent to an unvalidated origin. On other modes these
-  fields are stored but ignored, so switching modes never loses the custom
-  setup.
+  `model` and an `api_key_ref` naming an `api_keys` reference. Any invalid
+  field runs Mode 0 with `mode2_settings_invalid:<field>`, so a key is never
+  sent to an unvalidated origin. On other modes these fields are stored but
+  ignored, so switching modes never loses the custom setup.
 - Mode 3 accepts only `provider: "ollama"` and a loopback `endpoint`
   (`127.0.0.1`, `localhost`, `::1`); anything else runs Mode 0 with
-  `mode3_settings_invalid:<field>`. Omitted fields use the defaults in
-  the table above; `device` values other than `cpu`/`gpu`/`auto` become
-  `cpu`; non-integer numbers use the default and integers are clamped to
-  the documented range.
-- Mode 1 needs no endpoint, SDK, model or key: the host agent's own model
-  selects from the Mode 0 candidate cards.
+  `mode3_settings_invalid:<field>`. `device` values other than
+  `cpu`/`gpu`/`auto` become `cpu`; non-integer numbers use the default and
+  integers are clamped to the documented range.
+- Mode 1 needs no endpoint, SDK, model or key.
 - Each selector invocation uses one validated snapshot for its endpoint,
   key and prompt redaction. Save configuration with an atomic replacement
   to apply edits to subsequent prompts.
 - A legacy `.agentenhancements/config/model.json` is no longer read;
   `api_config.py migrate` imports it once (see below).
 
-#### Protocol details (Mode 2; historically Mode 1 in AE-003)
+#### Protocol details (Mode 2)
 
-- `sdk: "openai"` - Chat Completions at `<endpoint>/chat/completions`
-  (OpenAI-compatible; for OpenRouter use `https://openrouter.ai/api/v1`).
-  The request asks for a strict `response_format` JSON schema; if the
-  endpoint answers HTTP 400 (unsupported parameter), exactly one
-  immediate re-issue is made without `response_format` and the JSON is
-  validated locally in full. That is a protocol-compatibility
-  fallback, not an automatic retry: HTTP 429/5xx, timeouts, refusals
-  and invalid JSON fall back to Mode 0 for the turn with no second
-  request.
-- `sdk: "anthropic"` - Messages API at `<endpoint>/v1/messages` (base
-  URL without `/v1`, mirroring the Anthropic SDK). JSON is enforced
-  through the prompt and validated locally.
-- Redirects are refused: the validated origin must not silently move.
-- `temperature` is 0 and output is capped at 500 tokens.
+- `sdk: "openai"` - Chat Completions at `<endpoint>/chat/completions` with
+  `tools=[{type: function, function: ...}]` and a forced `tool_choice` for
+  `select_capabilities`; the arguments come from
+  `choices[0].message.tool_calls[0].function.arguments`. If the endpoint
+  answers HTTP 400 (for example it rejects a forced `tool_choice`), exactly
+  one immediate re-issue is made without `tool_choice`. That is a
+  protocol-compatibility fallback, not an automatic retry: HTTP 429/5xx,
+  timeouts, refusals and invalid arguments fall back to Mode 0 for the turn
+  with no second request.
+- `sdk: "anthropic"` - Messages API at `<endpoint>/v1/messages` (base URL
+  without `/v1`) with `tools` and `tool_choice {type: "tool", name}`; the
+  arguments are the `tool_use` block's `input`.
+- For endpoints or models that ignore tools, a JSON object in the message
+  content is accepted only if it passes the same validator.
+- HTTPS only, redirects are refused, responses are capped at 1 MiB,
+  `temperature` is 0 and output is capped at 500 tokens.
 
 #### Credentials (Mode 2; historically Mode 1 in AE-003)
 
@@ -243,28 +299,23 @@ copy that key into `api_keys.PREFLIGHT_API_KEY` by hand.
 A missing `api_keys` reference falls back to Mode 0 before any network
 attempt. Status reports `api_key_unavailable` and effective Mode 0.
 
-#### Retired host-native mode (historical)
+#### Retired host-native payload (historical)
 
-An earlier AE release exposed a separate host-native selection payload. No
-shipped adapter ever supplied `ae_native_selection`; Claude Code and Codex
-expose no pre-inference selection surface, and OpenCode/Hermes were
-unsupported. Commit `095fc19d` removed that payload rather than leave a
-configuration that always fell back. A payload with `ae_native_selection`
-is now ignored; configure Mode 0, Mode 1 (native host model selecting
-from the cards), Mode 2 (custom endpoint) or Mode 3 (local Ollama).
-Selector IDs resolve only by their exact typed registry ID, and every
-failure falls back to Mode 0 for that turn.
+An earlier AE release exposed a separate host-native selection payload
+(`ae_native_selection`). It is ignored. Mode 1 is now the host model calling
+`ae_select_capabilities`; selector IDs resolve only by their exact typed
+registry ID.
 
 ### Output contract
 
-The selector returns one of:
+The selector's one function call is `select_capabilities`:
 
-- `selected` - 1 to 12 typed registry IDs, ordered by importance.
-  `required` defaults to true; false marks optional contributions.
+- `selected` - 1 to 3 ids from the candidate set C.
 - `abstain` - ordinary tools are enough; nothing is injected.
-- `lookup` - 1 to 4 focused catalog queries; AE answers from the local
-  registry and a second (final) inference round follows.
-- `unresolved` - the catalog cannot satisfy a stated requirement.
+
+The former `lookup` and `unresolved` decisions, the second inference round
+and the per-id `required`/`reason` items no longer exist: every selected id is
+required and must be deliverable.
 
 Validation and resolution then prove, per item:
 
@@ -297,13 +348,12 @@ Validation and resolution then prove, per item:
   - **Proof before the main request:** built-in descriptor
   - **Delivery:** `callable` with the documented usage line
 
-Anything that cannot be proven is `unavailable`. One unavailable
-**required** item sends the whole turn back to Mode 0 with a
-`required_capability_unavailable` diagnosis; optional items are simply
-dropped. Fictitious or ambiguous IDs are rejected the same way - the
-selector cannot talk AgentEnhancements into loading something the
-registry cannot resolve exactly (typed IDs never bind through the
-name-surface alias that `registry.py show` used to allow).
+Anything that cannot be proven is `unavailable`. Because every selected id is
+required, one unavailable id sends the whole turn back to Mode 0 with a
+`required_capability_unavailable` diagnosis. Ids outside C are rejected by the
+validator (`selection_invalid:id_not_in_candidates`), and ids resolve only by
+their exact typed registry ID (typed IDs never bind through the name-surface
+alias that `registry.py show` allows).
 
 The rendered package carries the local `registry_revision` digest so a
 host can detect catalog changes between selection and dispatch.
@@ -339,105 +389,104 @@ tool advertised by the gateway. See the supported
 
 ### Fallbacks and deadline
 
-The whole preflight phase shares one monotonic deadline: 6 seconds by
-default for Mode 2 (`deadline_ms` overrides it) and 7.2 seconds for
-Mode 3. Mode 2 allows at most two inference rounds; Mode 3 is
-single-round; Modes 0 and 1 make no selector call. `AE_PREFLIGHT_DEADLINE_MS`
-overrides every mode; for Mode 3 the hook uses
-`min(max_deadline_ms / 1000, 7.2 s)`, while the detached provisioning
-worker gets the full `max_deadline_ms` budget (30 s in production).
-Mode 2 is bounded to 0.1-8.0 seconds and Mode 3 to 0.1-7.2 seconds,
-leaving room for the Mode 0 render inside the hosts' 10 second hook
-budget. The older `deadline_ms` field remains a deprecated Mode 3 alias.
-Late results are discarded. Every failure path (missing or broken
-preflight config, invalid settings, missing key, timeout, HTTP error,
-refusal, invalid JSON, truncation, unprovable selection) renders the
-legacy candidate
-cards byte-identically and prints one bounded diagnosis line to
-stderr. Stdout stays reserved for the context channel (OpenCode and
-Hermes read it as the injection surface). Memory effects run exactly
-once per prompt regardless of mode.
+The whole preflight phase shares one monotonic deadline: 2 seconds for
+Mode 1 (no model call), 6 seconds for Mode 2 (`deadline_ms` overrides it) and
+15 seconds for Mode 3 (`min(max_deadline_ms / 1000, 15.0 s)`; the detached
+provisioning worker gets the full budget, 30 s in production).
+`AE_PREFLIGHT_DEADLINE_MS` overrides every mode (bounded 0.1-8.0 s, Mode 3
+0.1-15 s). The older `deadline_ms` field remains a deprecated Mode 3 alias.
+Late results are discarded. Every failure path (missing or broken preflight
+config, invalid settings, missing key, timeout, HTTP error, refusal, invalid
+arguments, id outside C, unprovable selection, unwritable candidate store)
+renders the legacy candidate cards byte-identically, reports effective
+Mode 0 with the diagnosis code and prints one bounded diagnosis line to
+stderr. Stdout stays reserved for the context channel (OpenCode and Hermes
+read it as the injection surface). Memory effects run exactly once per prompt
+regardless of mode.
 
 Mode 0 makes no selector request and does not resolve the Custom key. The
-regression suite blocks sockets on the runtime path; ordinary host MCP startup
-and the existing memory redactor retain their normal behavior.
+regression suite blocks sockets on the runtime path.
+
+`status_report()` (and `adaptive_preflight.py --status x y`) reports the
+requested and effective mode, the backend (`host-native`,
+`openai-compatible`, `anthropic-compatible`, `ollama`), readiness and the
+shared pipeline parameters (function name, host tool, candidate limit,
+max selected, intent bound, candidate-set TTL, deadline).
+
+### Live Ollama measurements (2026-12-22)
+
+Mode 3 backend (`OllamaSelector`, `think: false`, `num_ctx` 2048, 128 output
+tokens). Valid = the arguments pass `parse_selection` (every id in C).
+Measured on 2026-12-22 on a CPU-only host.
+
+Idle host, the real 15 s hook deadline, 8 prompts (video probe, pytest for
+FastAPI, grant budget narrative, "reply with 4", slow PostgreSQL join,
+PowerPoint deck, Next.js hydration bug, Dockerfile security audit):
+
+| Model | Valid | Median / max latency (s) | Failure mode |
+| --- | ---: | ---: | --- |
+| `qwen3:0.6b` (default) | 5/8 | 10.3 / 15.0 | one id outside C, two deadline expiries (each falls back to Mode 0) |
+
+Without a deadline (4 prompts each, same host):
+
+| Model | Valid | Latency (s) | Failure mode |
+| --- | ---: | ---: | --- |
+| `hf.co/ajvikram/toolcall-2b-gguf:Q4_K_M` | 3/3 with candidates | 34-62 | always valid, but far beyond the 15 s hook deadline |
+| `functiongemma:270m` | 0/4 | 29-47 | arguments without a valid `decision` |
+| `lfm2.5-thinking:1.2b` | 0/4 | 31-50 | reasoning consumes the output budget |
+
+Small local models often print the call as text instead of a structured tool
+call. Three exact shapes are mapped to the same arguments and then pass the
+same validator: `selected, <id>, <id>` / `selected <id>, <id>` / `abstain`,
+and a `{"name": "select_capabilities", "arguments": {...}}` envelope
+(optionally wrapped in `<tools>`). Anything else is rejected.
+
+A three-id call measured 62-90 output tokens, which is why the minimum is 128.
+The prompt is 600-800 tokens (`prompt_eval_count`), which is why the request
+uses at least 2048 context tokens. On CPU-only hosts expect some Mode 3 turns
+to fall back to Mode 0; prefer Mode 1 or Mode 2 where the local model cannot
+answer within 15 s, or run Ollama on a GPU (`device: gpu`).
 
 ### Cost notes
 
 Preflight replaces the existing candidate slot; abstain leaves it empty.
-Custom also consumes up to two selector inference rounds, each capped at
-500 output tokens. The following scripted fixtures measure wiring and actual
-host actions, not semantic relevance, inference quality or provider pricing.
+Modes 2 and 3 make one model call per prompt (Mode 2 capped at 500 output
+tokens, Mode 3 at the configured 128+). Mode 1 makes none; the host model's
+own `ae_select_capabilities` call costs one tool round trip.
 
 ### Verification
 
-- `tests/test_adaptive_preflight.py` - regression tests covering: config
-  contract, Mode 0 parity (byte-identical renders, single memory
-  effect, zero egress), selection parsing, exact-ID resolution,
-  package rendering inside the 400-token slot, and a full custom-mode
-  end-to-end run against a local TLS fixture (structured output,
-  lookup round, compatibility re-issue, no-retry, deadline, refusal,
-  invalid JSON, required-vs-optional, OpenCode `--text` bridge).
-- `tests/test_preflight_config_hardening.py` - fail-closed Mode 2/3
-  settings, the loopback origin matrix and "no key to an invalid origin".
-- `tests/test_mode3_*.py` (pytest) - the compact Mode 3 protocol,
-  lifecycle worker, provisioning and security; `tests/run-tests.py` runs
-  them after the unittest suite.
+- `tests/test_adaptive_preflight.py` - config contract, Mode 0 parity
+  (byte-identical renders, single memory effect, zero egress), the selection
+  validator, exact-ID resolution, package rendering inside the 400-token slot
+  and a full Mode 2 end-to-end run against a local TLS fixture (forced
+  function call, compatibility re-issue, no-retry, deadline, refusal,
+  invalid arguments, ids outside C, OpenCode `--text` bridge).
+- `tests/test_pipeline_identity.py` - the identity of the pipeline across
+  modes (same intent, candidate set, tool definition, validator and render),
+  the Mode 1 `host_selection` round trip, token expiry/unknown cases,
+  candidate-set persistence and the Ollama function-calling backend.
+- `tests/test_preflight_config_hardening.py` - fail-closed Mode 2/3 settings,
+  the loopback origin matrix and "no key to an invalid origin".
+- `tests/test_mode3_*.py` (pytest) - the Mode 3 backend, lifecycle worker,
+  provisioning and security; `tests/run-tests.py` runs them after the
+  unittest suite.
 - Live check of the configured mode against the real host configuration:
   `python3 unified-integration/scripts/adaptive_preflight.py --status x y`
   and `adaptive_preflight.py claude-code "<prompt>" [--mode 0|1|2|3]`.
 - Live model check: `AE_PREFLIGHT_LIVE=1` with a real checkout-local
-  ui.api.json preflight mode 2 and key (mirrors `AE_MCP_NETWORK_TESTS`).
+  ui.api.json preflight mode 2 and key.
 - `scripts/doctor.py` prints an advisory preflight summary (requested
   and effective mode, diagnosis code, key presence - never the key).
 
-The original Code Mode pilot used OpenCode v2.3.2, one AE gateway per
-standalone host, an
-HTTPS selector fixture (`fixture-selector`) and a separate local main-model
-fixture (`ae-fixture/fixture`, OpenAI-compatible streaming). The first main
-request contains the unchanged decoded user prompt, the selected package and
-the exact Code Mode declaration. The host reads the selected SKILL.md before
-calling the gateway; its 32×32 synthetic video result returns to the main
-endpoint. Fixture database triggers count task INSERT/UPDATE operations,
-including replacements, and establish one task write per prompt.
-
-Columns: requested/effective mode; selector/main-agent requests; main-agent
-catalog searches; detail reads; prompt-slot / AE cold-start tokens.
-
-Mode `2` in the table below is the custom HTTPS selector (the same mode
-number is current). These are archived single-sample measurements from the
-original pilot.
-
-| Mode | Scenario | Sel/main req | Searches | Reads | Slot/cold tokens |
-| --- | --- | ---: | ---: | ---: | ---: |
-| 0 / 0 | Paired baseline | 0 / 4 | 1 | 1 | 269 / 3,943 |
-| 2 / 2 | Same prompt and profile | 1 / 3 | 0 | 1 | 186 / 3,483 |
-| 2 / 2 | Abstain | 1 / 1 | 0 | 0 | 0 / 3,296 |
-| 2 / 2 | Cross-domain focused lookup | 2 / 4 | 0 | 2 | 256 / 3,552 |
-| 2 / 0 | Toolset changed after selection | 1 / 4 | 1 | 1 | 269 / 3,971 |
-| 2 / 0 | Nonexistent required tool | 1 / 4 | 1 | 1 | 269 / 3,945 |
-| 2 / 2 | Optional plugin guide | 1 / 4 | 0 | 2 | 238 / 3,534 |
-
-Each row has one sample. Paired time from CLI launch to the first main request
-was 5.222 s (Mode 0) and 6.875 s (Mode 2), including host startup. No p50/p95 is
-inferred from those single samples. Token figures use the existing documented
-chars/4 counter; raw provider usage and costs are unavailable. Per-request input
-and output proxies are retained separately. The cold ledger includes duplicate
-bootstrap pointers, all native skill descriptions conservatively, AE Code Mode
-declarations plus the shared execute schema, observer/memory, prompt slot and
-actual additional catalog results. Task detail bodies arrive after selection.
-
-The lookup case verifies that `skill:postgresql-optimization` is absent from
-the first eight candidates, finds it through the same registry's focused page,
-and delivers only the selected capabilities to the main agent. The guide case
-reads OpenMontage's integration file; it does not prove an OpenMontage runtime.
-`ctx.plugin.list()` and actual prompt/context effects prove the existing AE
-OpenCode bridge entry point is active. Catalog-plugin runtime readiness is
-explicitly not certified.
-
-Run with the checkout venv, a private temporary output directory, OpenCode 2
-and ffmpeg. The release report covers both delivery profiles and independent
-token measurements. [Release evidence](audit/ENTERPRISE_RELEASE_2026-11-23.md)
+The original OpenCode Code Mode pilot (OpenCode v2.3.2, HTTPS selector
+fixture, one AE gateway) proved the delivery path: the first main request
+contains the unchanged user prompt, the selected package and the exact Code
+Mode declaration, and fixture database triggers establish one task write per
+prompt. Its single-sample token table described the former two-round Mode 2
+protocol and is archived in the release evidence, not reproduced here:
+[Release evidence](audit/ENTERPRISE_RELEASE_2026-11-23.md). The smoke script
+still runs the same scenarios against the unified pipeline:
 
 ```bash
 AE_PYTHON=".agentenhancements/runtime/venv/bin/python"
@@ -446,14 +495,7 @@ AE_SMOKE_OUTPUT="$(mktemp -d)"
   --output "$AE_SMOKE_OUTPUT/direct" --mode 2 --tool-mode direct
 "$AE_PYTHON" unified-integration/tests/smoke-adaptive-preflight.py \
   --output "$AE_SMOKE_OUTPUT/code" --mode 0 --tool-mode code
-# Additional independent cases: --scenario abstain|lookup|stale|unavailable|guide
 ```
-
-Synthetic main/selector bodies are redacted and saved privately without auth
-headers. Host metadata identifies the session and active bridge. The 50-case
-discovery benchmark passes with a maximum 304-token hook slot and unchanged
-sources during measurement; its lexical ranking quality is not a selector
-quality evaluation.
 
 ### What is deliberately not claimed
 

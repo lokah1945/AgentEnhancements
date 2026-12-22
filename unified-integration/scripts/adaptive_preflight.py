@@ -1,33 +1,46 @@
 #!/usr/bin/env python3
 """Adaptive preflight capability selection (CONTRACT 8.5).
 
-One isolated selector role, one inference source, one validated
-package (architecture review 2026-11-19, "Adaptive Preflight"):
+Mode 0 is the original baseline; Modes 1, 2 and 3 run ONE identical
+pipeline and differ only in which model makes the selection function call:
 
-  Mode 0  disabled/missing config - the existing discovery cards
-          (runtime.skill_context) run unchanged. No credentials are
-          read, no SDK is imported, no network call is made.
-  Mode 1  native - the host agent's own model selects. AE makes no
-          selector call; it renders the same bounded candidate cards
-          as Mode 0 and the host model chooses from them.
-  Mode 2  custom endpoint - this module calls the user-configured
-          OpenAI- or Anthropic-compatible HTTPS endpoint
-          (ui.api.json "preflight_mode2") with a bounded, structured
-          request.
-  Mode 3  local LLM via Ollama - this module calls a loopback Ollama
-          instance (http://127.0.0.1:11434 by default) with one compact,
-          schema-bound request over the top ranked candidate ids.
+  Mode 0  disabled/missing config - the registry candidate cards loader
+          (runtime.skill_context) runs unchanged. No credentials are read,
+          no SDK is imported, no network call is made.
+  Mode 1  native - the host agent's own model (Claude Code, Codex, OpenCode,
+          Hermes, ...) calls the MCP tool ae_select_capabilities itself.
+  Mode 2  custom HTTPS endpoint ("preflight_mode2", OpenAI-compatible or
+          Anthropic-compatible) calls the function select_capabilities.
+  Mode 3  local model via a loopback Ollama ("preflight_mode3") calls the
+          function select_capabilities.
 
-The selector never executes anything. It returns typed registry IDs;
-AgentEnhancements resolves each ID to its canonical source, checks
-live readiness, and renders a bounded package for the main agent.
-Every failure path - invalid settings, timeout, invalid JSON, refusal,
-fictitious ID, unavailable capability, missing key - falls back to
-Mode 0 for that turn and reports a local diagnosis on stderr (never on
-stdout, which OpenCode/Hermes use as the context channel).
+The shared pipeline (run_selection_pipeline):
 
-Configuration: the private ui.api.json (the single AE configuration
-file, api_config.config_path()):
+  1. intent   redacted (api_config.redact + the Mode 2 key), bounded to
+              MAX_INTENT_CHARS
+  2. C        registry.paged_search(intent, limit=CANDIDATE_LIMIT), scoped
+              to the host; persisted atomically (0600 file, 0700 directory)
+              under state_root()/preflight/candidate-sets/<token>.json with
+              a 2 h TTL, pruned and capped on every write
+  3. function ONE definition, select_capabilities {decision: selected |
+              abstain, ids: <= MAX_SELECTED ids from C, reason}
+  4. backend  select(intent, candidates, tool_def, deadline) -> arguments
+              (Modes 2/3), or the host model's own call (Mode 1)
+  5. validate one parser (parse_selection) for every mode
+  6. deliver  build_package (every selected id is required; one
+              undeliverable id means Mode 0) and render_package (400 tokens,
+              registry-revision re-check)
+  7. result   Modes 2/3 inject the package, abstain injects nothing; Mode 1
+              injects the cards plus a directive and the package is the tool
+              result of host_selection()
+
+The selector never executes anything. Every failure path - invalid
+settings, timeout, invalid arguments, id outside C, unavailable capability,
+missing key - falls back to Mode 0 for that turn, the effective mode is
+reported, and a local diagnosis goes to stderr (never stdout, which
+OpenCode/Hermes use as the context channel). The hook never raises.
+
+Configuration: the private ui.api.json (api_config.config_path()):
 
     "preflight": {"mode": 0}                          # disabled
     "preflight": {"mode": 1}                          # native host model
@@ -39,27 +52,22 @@ file, api_config.config_path()):
     "preflight": {"mode": 3},                         # local Ollama
     "preflight_mode3": {"provider": "ollama",
                         "endpoint": "http://127.0.0.1:11434",
-                        "model": "functiongemma:270m"}
+                        "model": "qwen3:0.6b"}
 
-  Settings may also sit directly in "preflight" (legacy layout); the
-  mode-specific section wins. Mode 2 settings are validated when loaded
-  (HTTPS origin without credentials or fragment, sdk, model, key
-  reference); Mode 3 accepts only a loopback endpoint. Invalid settings
-  run Mode 0 with a diagnosis, so a key is never sent to an unvalidated
-  origin. The Mode 2 key is api_keys[api_key_ref] of the same file
-  (round-robin across that reference's keys). No environment variable,
-  keyring, key file or legacy model.json is consulted at runtime;
-  `api_config.py migrate` imports a legacy model.json/preflight.key once.
+Settings may also sit directly in "preflight" (legacy layout); the
+mode-specific section wins. Mode 2 settings are validated when loaded
+(HTTPS origin without credentials or fragment, sdk, model, key reference,
+no redirects); Mode 3 accepts only a loopback endpoint. The Mode 2 key is
+api_keys[api_key_ref] of the same file. No environment variable, keyring,
+key file or legacy model.json is consulted at runtime.
 
-Deadline: the whole preflight phase shares one monotonic deadline
-(6.0 s for Mode 2, 7.2 s for Mode 3; deadline_ms / max_deadline_ms or
-AE_PREFLIGHT_DEADLINE_MS override it)
-and at most two inference rounds, leaving room for the Mode 0 fallback
-render inside the host's 8-10 s hook budget. Late results are discarded.
+Deadlines are backend latency parameters, not pipeline differences: Mode 1
+2 s (no model call), Mode 2 6 s, Mode 3 15 s (deadline_ms / max_deadline_ms
+or AE_PREFLIGHT_DEADLINE_MS override). Late results are discarded.
 
-The rendered package shares the UserPromptSubmit injection slot with
-the legacy cards (context_budget.MAX_SKILL_CARDS, 400 tokens): on a
-successful preflight the candidate cards are replaced, never stacked.
+The rendered package shares the UserPromptSubmit injection slot with the
+legacy cards (context_budget.MAX_SKILL_CARDS, 400 tokens): on success the
+candidate cards are replaced, never stacked.
 """
 
 from __future__ import annotations
@@ -70,13 +78,14 @@ import importlib.util
 import json
 import math
 import os
+import re
 import subprocess
 import sys
-import threading
+import tempfile
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
@@ -119,9 +128,6 @@ VALID_MODES = (MODE_DISABLED, MODE_NATIVE, MODE_CUSTOM, MODE_LOCAL)
 VALID_SDKS = ("openai", "anthropic")
 DEFAULT_KEY_REF = "PREFLIGHT_API_KEY"
 
-SELECTION_DECISIONS = ("selected", "abstain", "lookup", "unresolved")
-DELIVERIES = ("loaded", "callable", "direct_read", "unavailable")
-
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
 
@@ -136,35 +142,52 @@ MODE2_DEFAULT_DEADLINE_SECONDS = 6.0
 MIN_DEADLINE_SECONDS = 0.1
 MAX_DEADLINE_SECONDS = 8.0
 
-MAX_INFERENCE_ROUNDS = 2
-MAX_ITEMS = 12
-MAX_LOOKUP_QUERIES = 4
-MAX_QUERY_CHARS = 200
-MAX_INTENT_CHARS = 2_000
-MAX_OUTPUT_TOKENS = 500
-MAX_SEARCH_HINTS = 8
-HTTP_TIMEOUT_CAP_SECONDS = 10.0
+#: Mode 1 has no model call in the hook (render + persist only), so its
+#: latency parameter is small.
+MODE1_DEADLINE_SECONDS = 2.0
 
-#: Mode 3 (local Ollama) in-hook budget. The OpenCode plugin kills a prompt
-#: hook at 8000 ms; 7200 ms leaves room for validation and rendering. The
-#: detached worker may use the full ``max_deadline_ms`` budget instead.
-MODE3_HOOK_DEADLINE_SECONDS = 7.2
+# Shared pipeline parameters: identical for Modes 1, 2 and 3.
+MAX_INTENT_CHARS = 2_000
+#: Size of the candidate set C.
+CANDIDATE_LIMIT = 8
+#: Cards fetched from the registry (3x) so C still fills after the
+#: deliverability filter.
+CANDIDATE_FETCH_LIMIT = 3 * CANDIDATE_LIMIT
+#: Most ids one selection may deliver.
+MAX_SELECTED = 3
+MAX_REASON_CHARS = 120
+CANDIDATE_SET_TTL_SECONDS = 2 * 60 * 60
+CANDIDATE_SET_MAX_ENTRIES = 256
+#: Mode 2 output cap (a tool call is a few dozen tokens; reasoning models
+#: need headroom).
+MAX_OUTPUT_TOKENS = 500
+# Per-request socket timeout ceiling. The Deadline already bounds every
+# call; this only guards against a mis-sized deadline, so it must not be
+# shorter than the longest selector deadline (Mode 3 allows up to 30 s).
+HTTP_TIMEOUT_CAP_SECONDS = 30.0
+
+#: Mode 3 (local Ollama) in-hook selection budget. Every host adapter's hook
+#: timeout is 20 s (native-integration HOOK_TIMEOUT_SECONDS, the Hermes and
+#: OpenCode plugins), which leaves room for readiness, validation and render.
+MODE3_HOOK_DEADLINE_SECONDS = 15.0
+#: Maximum deadline seconds for the detached Mode 3 worker (full budget).
+MODE3_MAX_DEADLINE_SECONDS = 30.0
 #: Deprecated alias kept for callers written against the older constant name.
 MODE3_DEADLINE_SECONDS = MODE3_HOOK_DEADLINE_SECONDS
-MODE3_MAX_CANDIDATES = 6
-MODE3_MAX_OUTPUT_TOKENS = 24
 MODE3_KEEP_ALIVE = -1
 MODE3_DEFAULT_ENDPOINT = "http://127.0.0.1:11434"
-MODE3_DEFAULT_MODEL = "functiongemma:270m"
-#: Schema default for the compact Mode 3 protocol (docs: 32, range 32-8192).
-MODE3_DEFAULT_OUTPUT_TOKENS = 32
+MODE3_DEFAULT_MODEL = "qwen3:0.6b"
+#: A select_capabilities call with MAX_SELECTED typed ids needs ~60-90 output
+#: tokens (measured); smaller configured values are lifted to this minimum.
+MODE3_MIN_OUTPUT_TOKENS = 128
+MODE3_DEFAULT_OUTPUT_TOKENS = 128
+#: The shared prompt (system + tool schema + up to MAX_INTENT_CHARS of intent
+#: + CANDIDATE_LIMIT cards) measures 600-800 tokens with short intents and
+#: more with long ones; a smaller num_ctx would silently truncate it.
+MODE3_MIN_CONTEXT_LENGTH = 2048
 MODE3_DEVICES = ("cpu", "gpu", "auto")
 
 ENV_DEADLINE_MS = "AE_PREFLIGHT_DEADLINE_MS"
-DEFAULT_KEY_REF = "PREFLIGHT_API_KEY"
-
-SELECTION_DECISIONS = ("selected", "abstain", "lookup", "unresolved")
-DELIVERIES = ("loaded", "callable", "direct_read", "unavailable")
 
 # Lazy import for Mode 3 auto-provisioning to avoid circular imports
 _MODE3_AUTO_PROVISION = None
@@ -198,76 +221,6 @@ def _mode3_available() -> bool:
     """Check if Mode 3 auto-provisioning is available."""
     return bool(_get_mode3_auto_provision())
 
-_SELECTION_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "decision": {
-            "type": "string",
-            "enum": list(SELECTION_DECISIONS),
-        },
-        "items": {
-            "type": "array",
-            "maxItems": MAX_ITEMS,
-            "items": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string", "minLength": 1},
-                    "required": {"type": "boolean"},
-                    "reason": {"type": "string"},
-                },
-                "required": ["id"],
-                "additionalProperties": False,
-            },
-        },
-        "queries": {
-            "type": "array",
-            "maxItems": MAX_LOOKUP_QUERIES,
-            "items": {"type": "string", "minLength": 1},
-        },
-        "reason": {"type": "string"},
-    },
-    "required": ["decision"],
-    "additionalProperties": False,
-}
-
-SELECTOR_SYSTEM = (
-    "You are the capability selector for AgentEnhancements. You cannot "
-    "execute anything; you only choose capabilities. Given a task intent "
-    "and catalog cards, pick the minimal set of registry capabilities the "
-    "task actually needs, or abstain when ordinary tools are enough. "
-    "Merge needs that one capability already covers; prefer fewer items. "
-    "Respond with JSON only, no prose, matching this schema: "
-    '{"decision":"selected|abstain|lookup|unresolved",'
-    '"items":[{"id":"<registry id>","required":true,'
-    '"reason":"<short>"}],"queries":["<focused query>"]}. '
-    "Rules: items only with decision=selected (0-"
-    f"{MAX_ITEMS} items, ordered by importance, typed registry ids only: "
-    "skill:<name>, plugin:<slug>, mcp:<server>, capability:<name>, "
-    "tool:<server>/<tool-name>); queries only with decision=lookup "
-    f"(1-{MAX_LOOKUP_QUERIES} focused catalog queries when the cards shown "
-    "are not enough); decision=abstain when no catalog capability is "
-    "needed; decision=unresolved when the catalog cannot satisfy a stated "
-    "requirement. Plugin catalog entries are integration guides, not proof "
-    "of an installed runtime. Mark guide-only plugin suggestions optional; "
-    "a required plugin runtime without host evidence must be unresolved."
-)
-
-#: Compact single-round prompt for small local models (Mode 3). The model
-#: sees only typed candidate ids, never catalog summaries, to keep prompt
-#: evaluation short on CPU-only hosts.
-MODE3_SELECTOR_SYSTEM = (
-    "You are the AgentEnhancements capability selector. Return JSON only.\n"
-    "Choose at most one capability id from the candidates. Use ordinary "
-    "tools (abstain) if none fits.\n"
-    "Candidate ids are typed: skill:<name>, plugin:<slug>, mcp:<server>, "
-    "capability:<name>, tool:<server>/<tool>.\n"
-    'Schema: {"id":"<candidate id or none>"}\n'
-    "Example: Task: write Python tests. Candidates: skill:python-testing, "
-    'skill:aws-s3. Output: {"id":"skill:python-testing"}\n'
-    "Example: Task: say hello. Candidates: skill:aws-s3. Output: "
-    '{"id":"none"}'
-)
-
 
 @dataclass
 class ModelConfig:
@@ -299,6 +252,9 @@ class ModelConfig:
     idle_threshold: int = 15
     #: Ollama keep_alive (-1 pins the runner, avoiding reload latency).
     keep_alive: Any = MODE3_KEEP_ALIVE
+    #: Ollama ``think`` flag (False disables reasoning so the token budget
+    #: goes to the function call).
+    think: bool = False
     # Auto-install Ollama if not present (requires user consent / explicit config)
     auto_install: bool = False
     #: non-empty when a requested mode was rejected and Mode 0 runs
@@ -336,12 +292,14 @@ class ModelConfig:
                 provider=self.provider or "ollama",
                 device=self.device or "cpu",
                 context_length=self.context_length or 1024,
-                max_output_tokens=(self.max_output_tokens
-                                   or MODE3_DEFAULT_OUTPUT_TOKENS),
+                max_output_tokens=max(self.max_output_tokens
+                                      or MODE3_DEFAULT_OUTPUT_TOKENS,
+                                      MODE3_MIN_OUTPUT_TOKENS),
                 deadline_ms=self.deadline_ms,
                 max_deadline_ms=self.max_deadline_ms,
                 idle_threshold=self.idle_threshold,
                 keep_alive=self.keep_alive,
+                think=self.think,
                 auto_install=self.auto_install,
                 diagnosis=""
             )
@@ -360,21 +318,6 @@ class PreflightResult:
     requested_mode: int
     effective_mode: int
     fallback_reason: str = ""
-
-
-@dataclass
-class SelectionItem:
-    id: str
-    required: bool = True
-    reason: str = ""
-
-
-@dataclass
-class Selection:
-    decision: str
-    items: List[SelectionItem] = field(default_factory=list)
-    queries: List[str] = field(default_factory=list)
-    reason: str = ""
 
 
 @dataclass
@@ -455,21 +398,6 @@ def model_config_path() -> Path:
     return _api_config().config_path()
 
 
-def _valid_endpoint(endpoint: str) -> bool:
-    """HTTPS origin, no credentials, no fragment (review 14)."""
-    try:
-        parts = urlsplit(endpoint)
-    except ValueError:
-        return False
-    return (
-        parts.scheme == "https"
-        and bool(parts.netloc)
-        and parts.username is None
-        and parts.password is None
-        and not parts.fragment
-    )
-
-
 def _valid_ollama_endpoint(endpoint: str) -> bool:
     """Canonical Mode 3 origin check (shared by provisioning and lifecycle).
 
@@ -535,7 +463,7 @@ def load_model_config(config: Optional[Dict[str, Any]] = None) -> ModelConfig:
     New config structure (preferred):
       "preflight": { "mode": 2 },
       "preflight_mode2": { "endpoint": "...", "sdk": "...", "model": "...", "api_key_ref": "...", "deadline_ms": 2000 },
-      "preflight_mode3": { "provider": "ollama", "endpoint": "...", "model": "...", "device": "cpu", "context_length": 1024, "max_output_tokens": 32, "max_deadline_ms": 30000, "idle_threshold": 15, "keep_alive": -1 }
+      "preflight_mode3": { "provider": "ollama", "endpoint": "...", "model": "...", "device": "cpu", "context_length": 1024, "max_output_tokens": 128, "max_deadline_ms": 30000, "idle_threshold": 15, "keep_alive": -1 }
 
     Backward compatibility: if old format (fields directly in "preflight"), still works but new format takes precedence.
     """
@@ -571,6 +499,7 @@ def load_model_config(config: Optional[Dict[str, Any]] = None) -> ModelConfig:
     idle_threshold = preflight_doc.get("idle_threshold", 15)
     keep_alive = preflight_doc.get("keep_alive", MODE3_KEEP_ALIVE)
     auto_install = preflight_doc.get("auto_install", False)
+    think = preflight_doc.get("think", False)
 
     # Now merge mode-specific config sections (new format takes precedence)
     if mode == MODE_CUSTOM:
@@ -595,6 +524,7 @@ def load_model_config(config: Optional[Dict[str, Any]] = None) -> ModelConfig:
             idle_threshold = mode3_doc.get("idle_threshold", idle_threshold)
             keep_alive = mode3_doc.get("keep_alive", keep_alive)
             auto_install = mode3_doc.get("auto_install", auto_install)
+            think = mode3_doc.get("think", think)
         # Schema default: omitted Mode 3 budgets use the documented 30 s
         # ceiling. An explicit 0 or the deprecated alias still wins.
         if not any(key in preflight_doc for key in ("max_deadline_ms", "deadline_ms")) \
@@ -639,8 +569,10 @@ def load_model_config(config: Optional[Dict[str, Any]] = None) -> ModelConfig:
         provider=provider if isinstance(provider, str) else "",
         device=device if device in MODE3_DEVICES else "cpu",
         context_length=_int_field(context_length, 1024, 256, 32768),
+        # A tool call needs more than the legacy 24-32 tokens: lift low values.
         max_output_tokens=_int_field(max_output_tokens,
-                                     MODE3_DEFAULT_OUTPUT_TOKENS, 32, 8192),
+                                     MODE3_DEFAULT_OUTPUT_TOKENS,
+                                     MODE3_MIN_OUTPUT_TOKENS, 8192),
         deadline_ms=(deadline_ms if type(deadline_ms) is int
                      and deadline_ms > 0 else 0),
         max_deadline_ms=(max_deadline_ms if type(max_deadline_ms) is int
@@ -648,6 +580,7 @@ def load_model_config(config: Optional[Dict[str, Any]] = None) -> ModelConfig:
         idle_threshold=_int_field(idle_threshold, 15, 1, 1440),
         keep_alive=(keep_alive if isinstance(keep_alive, (int, str))
                     and not isinstance(keep_alive, bool) else MODE3_KEEP_ALIVE),
+        think=think if isinstance(think, bool) else False,
         auto_install=auto_install if isinstance(auto_install, bool) else False,
     )
 
@@ -668,10 +601,10 @@ def deadline_seconds_for_config(config: Optional[ModelConfig] = None) -> float:
     """Deadline for one in-hook preflight phase.
 
     Precedence: AE_PREFLIGHT_DEADLINE_MS > Mode 3 ``max_deadline_ms`` >
-    deprecated ``deadline_ms`` alias > mode default (7.2 s for Mode 3,
+    deprecated ``deadline_ms`` alias > mode default (15.0 s for Mode 3,
     6.0 s for Mode 2, 2.0 s otherwise). Everything is bounded by MIN/MAX_DEADLINE_SECONDS.
     For Mode 3 the env override is additionally capped at
-    MODE3_HOOK_DEADLINE_SECONDS (7.2 s), so no external knob can push the
+    MODE3_HOOK_DEADLINE_SECONDS (15.0 s), so no external knob can push the
     hook past the host's budget; other modes keep the pre-existing 8.0 s
     ceiling. The deprecated ``deadline_ms`` path keeps its historical
     bound, and the detached worker still gets the full ``max_deadline_ms``
@@ -682,6 +615,8 @@ def deadline_seconds_for_config(config: Optional[ModelConfig] = None) -> float:
         mode_default = MODE3_HOOK_DEADLINE_SECONDS
     elif config is not None and config.mode == MODE_CUSTOM:
         mode_default = MODE2_DEFAULT_DEADLINE_SECONDS
+    elif config is not None and config.mode == MODE_NATIVE:
+        mode_default = MODE1_DEADLINE_SECONDS
     else:
         mode_default = DEFAULT_DEADLINE_SECONDS
     raw = os.environ.get(ENV_DEADLINE_MS, "")
@@ -702,7 +637,8 @@ def deadline_seconds_for_config(config: Optional[ModelConfig] = None) -> float:
     # Mode 3 must never exceed the hook budget, even via an env override.
     if mode3:
         value = min(value, MODE3_HOOK_DEADLINE_SECONDS)
-    return min(max(value, MIN_DEADLINE_SECONDS), MAX_DEADLINE_SECONDS)
+    return min(max(value, MIN_DEADLINE_SECONDS),
+                    MODE3_HOOK_DEADLINE_SECONDS if mode3 else MAX_DEADLINE_SECONDS)
 
 
 def mode3_provisioning_budget_seconds(
@@ -711,7 +647,7 @@ def mode3_provisioning_budget_seconds(
 
     ``max_deadline_ms`` is a ceiling for the whole operation, not an
     absolute hook timer: production's 30000 ms yields 30.0 s here while
-    the hook still stops at 7.2 s. Other modes keep their phase deadline.
+    the hook still stops at 15.0 s. Other modes keep their phase deadline.
     """
     if config is not None and config.mode == MODE_LOCAL:
         return max(config.max_deadline_ms, 0) / 1000.0
@@ -750,6 +686,40 @@ class Deadline:
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# The ONE selection function (shared by Modes 1, 2 and 3)
+# ---------------------------------------------------------------------------
+
+#: Name of the function every selector model calls (Mode 2 / Mode 3 backends
+#: pass it as a function tool; in Mode 1 the host model calls the MCP tool
+#: HOST_SELECTION_TOOL, which carries the same arguments plus a token).
+SELECTION_FUNCTION = "select_capabilities"
+HOST_SELECTION_TOOL = "ae_select_capabilities"
+SELECTION_DECISIONS = ("selected", "abstain")
+
+#: Rules shared word for word by the selector system instruction (Modes 2/3)
+#: and the host directive (Mode 1).
+_SELECTION_RULES = (
+    f'either decision "selected" and ids (at most {MAX_SELECTED}, most '
+    "important first, only ids from the candidate list) that the task "
+    'actually needs, or decision "abstain" and ids [] when ordinary tools '
+    f"are enough, plus a short reason (at most {MAX_REASON_CHARS} characters)"
+)
+
+SELECTION_DESCRIPTION = (
+    "Choose the AgentEnhancements capabilities this task needs from the "
+    "candidate list, or abstain when ordinary tools are enough."
+)
+
+#: One system instruction for every selector backend.
+SELECTOR_SYSTEM = (
+    "You are the capability selector for AgentEnhancements. You cannot "
+    "execute anything; you only choose capabilities. Given a task and a "
+    f"list of candidate capability ids, call the function {SELECTION_FUNCTION} "
+    f"exactly once with {_SELECTION_RULES}. Do not answer in prose."
+)
+
+
 @dataclass
 class SelectionItem:
     id: str
@@ -761,129 +731,126 @@ class SelectionItem:
 class Selection:
     decision: str
     items: List[SelectionItem] = field(default_factory=list)
-    queries: List[str] = field(default_factory=list)
     reason: str = ""
 
 
-def parse_selection(payload: Any) -> Selection:
-    """Validate a selector payload against the output contract.
+def selection_parameters(candidate_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+    """The one JSON schema for the selection arguments.
 
-    Raises PreflightError for anything malformed: the caller falls
-    back to Mode 0 rather than guessing (review 12).
+    Deliberately flat so sub-1B local models can fill it: a decision, up to
+    MAX_SELECTED ids and a short reason. ``candidate_ids`` binds the id enum
+    to the stored candidate set; without it (host tool definition) ids are
+    plain strings and membership is enforced at validation.
     """
-    if not isinstance(payload, dict):
-        raise PreflightError("selection_invalid:not_an_object")
-    decision = payload.get("decision")
-    if decision not in SELECTION_DECISIONS:
-        raise PreflightError("selection_invalid:decision")
-
-    items: List[SelectionItem] = []
-    raw_items = payload.get("items", [])
-    if raw_items is None:
-        raw_items = []
-    if not isinstance(raw_items, list):
-        raise PreflightError("selection_invalid:items")
-    if decision == "selected":
-        if not raw_items:
-            raise PreflightError("selection_invalid:selected_without_items")
-        if len(raw_items) > MAX_ITEMS:
-            raise PreflightError("selection_invalid:too_many_items")
-    for raw in raw_items:
-        if not isinstance(raw, dict):
-            raise PreflightError("selection_invalid:item")
-        item_id = raw.get("id")
-        if not isinstance(item_id, str) or not item_id.strip():
-            raise PreflightError("selection_invalid:item_id")
-        required = raw.get("required", True)
-        if not isinstance(required, bool):
-            raise PreflightError("selection_invalid:item_required")
-        reason = raw.get("reason", "")
-        if not isinstance(reason, str):
-            reason = ""
-        item_id = item_id.strip()
-        # A looping selector may repeat an id: keep the first occurrence
-        # (a repeat can only raise it to required) so it renders once.
-        duplicate = next((i for i in items if i.id == item_id), None)
-        if duplicate is not None:
-            duplicate.required = duplicate.required or required
-            continue
-        items.append(
-            SelectionItem(id=item_id, required=required, reason=reason[:120])
-        )
-
-    queries: List[str] = []
-    raw_queries = payload.get("queries", [])
-    if raw_queries is None:
-        raw_queries = []
-    if not isinstance(raw_queries, list):
-        raise PreflightError("selection_invalid:queries")
-    if decision == "lookup":
-        if not raw_queries:
-            raise PreflightError("selection_invalid:lookup_without_queries")
-        if len(raw_queries) > MAX_LOOKUP_QUERIES:
-            raise PreflightError("selection_invalid:too_many_queries")
-        for query in raw_queries:
-            if not isinstance(query, str) or not query.strip():
-                raise PreflightError("selection_invalid:query")
-            queries.append(query.strip()[:MAX_QUERY_CHARS])
-
-    reason = payload.get("reason", "")
-    if not isinstance(reason, str):
-        reason = ""
-    return Selection(decision=decision, items=items, queries=queries,
-                     reason=reason[:200])
-
-
-def parse_compact_local_selection(payload: Any,
-                                  candidate_ids: List[str]) -> Selection:
-    """Validate the compact Mode 3 output contract.
-
-    The schema offers one ``id`` from the ranked candidates plus the
-    literal ``"none"``. ``decision=selected`` with ``id=none`` is treated
-    as abstain because the 270M model emits that shape in practice.
-    """
-    if not isinstance(payload, dict):
-        raise PreflightError("selection_invalid:not_an_object")
-    decision = payload.get("decision")
-    if decision is not None and decision not in ("selected", "abstain"):
-        raise PreflightError("selection_invalid:decision")
-    if decision == "abstain":
-        return Selection(decision="abstain")
-
-    item_id = payload.get("id")
-    if not isinstance(item_id, str) or not item_id.strip():
-        raise PreflightError("selection_invalid:id")
-    item_id = item_id.strip()
-    if item_id == "none":
-        return Selection(decision="abstain")
-    if item_id not in candidate_ids:
-        raise PreflightError("selection_invalid:id")
-    return Selection(
-        decision="selected",
-        items=[SelectionItem(id=item_id, required=True)],
-    )
-
-
-def _compact_selection_schema(candidate_ids: List[str]) -> Dict[str, Any]:
-    """Ollama structured-output schema bound to the ranked candidate ids."""
+    id_schema: Dict[str, Any] = {"type": "string"}
+    if candidate_ids is not None:
+        id_schema["enum"] = list(candidate_ids)
     return {
         "type": "object",
         "properties": {
-            "id": {
+            "decision": {
                 "type": "string",
-                "enum": list(candidate_ids) + ["none"],
+                "enum": list(SELECTION_DECISIONS),
+                "description": "selected, or abstain when no candidate is needed",
+            },
+            "ids": {
+                "type": "array",
+                "items": id_schema,
+                "maxItems": MAX_SELECTED,
+                "uniqueItems": True,
+                "description": "candidate ids to deliver, empty when abstaining",
+            },
+            "reason": {
+                "type": "string",
+                "maxLength": MAX_REASON_CHARS,
+                "description": "short justification",
             },
         },
-        "required": ["id"],
+        "required": ["decision"],
+        "additionalProperties": False,
     }
 
 
-def _compact_round_user(prompt: str, candidate_ids: List[str]) -> str:
-    return (
-        "Task: " + prompt[:300] + "\nCandidates:\n"
-        + "\n".join(f"- {item}" for item in candidate_ids)
-        + '\nAnswer with JSON: {"id":"<candidate id or none>"}'
+def selection_tool_definition(candidate_ids: List[str]) -> Dict[str, Any]:
+    """The function definition handed to every in-process backend."""
+    return {
+        "name": SELECTION_FUNCTION,
+        "description": SELECTION_DESCRIPTION,
+        "parameters": selection_parameters(candidate_ids),
+    }
+
+
+def host_selection_tool_definition() -> Dict[str, Any]:
+    """MCP tool definition for Mode 1 (the host model makes the call).
+
+    The ``inputSchema`` is the shared selection schema plus a required
+    ``candidate_set`` token; ids are plain strings and membership in the
+    stored candidate set is enforced by :func:`host_selection`.
+    """
+    schema = selection_parameters(None)
+    schema["properties"] = {
+        "candidate_set": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "candidate_set token printed with the preflight cards",
+        },
+        **schema["properties"],
+    }
+    schema["required"] = ["candidate_set", "decision"]
+    return {
+        "name": HOST_SELECTION_TOOL,
+        "description": (
+            SELECTION_DESCRIPTION + " Pass the candidate_set token from the "
+            "AgentEnhancements preflight cards. Returns the validated "
+            "capability package."
+        ),
+        "inputSchema": schema,
+    }
+
+
+def parse_selection(arguments: Any, candidate_ids: List[str]) -> Selection:
+    """The one validator for every mode.
+
+    Raises PreflightError for anything malformed (decision enum; ids unique
+    strings, each in the candidate set, at most MAX_SELECTED; bounded
+    reason; no unknown fields): the caller falls back to Mode 0 rather
+    than guessing.
+    """
+    if not isinstance(arguments, dict):
+        raise PreflightError("selection_invalid:not_an_object")
+    if set(arguments) - {"decision", "ids", "reason"}:
+        raise PreflightError("selection_invalid:unexpected_field")
+    decision = arguments.get("decision")
+    if decision not in SELECTION_DECISIONS:
+        raise PreflightError("selection_invalid:decision")
+    ids = arguments.get("ids", [])
+    if ids is None:
+        ids = []
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise PreflightError("selection_invalid:ids")
+    if len(ids) > MAX_SELECTED:
+        raise PreflightError("selection_invalid:too_many_ids")
+    if len(set(ids)) != len(ids):
+        raise PreflightError("selection_invalid:duplicate_ids")
+    allowed = set(candidate_ids)
+    for item_id in ids:
+        if item_id not in allowed:
+            raise PreflightError("selection_invalid:id_not_in_candidates",
+                                 item_id[:80])
+    if decision == "selected" and not ids:
+        raise PreflightError("selection_invalid:selected_without_ids")
+    if decision == "abstain" and ids:
+        raise PreflightError("selection_invalid:abstain_with_ids")
+    reason = arguments.get("reason", "")
+    if not isinstance(reason, str) or len(reason) > MAX_REASON_CHARS:
+        raise PreflightError("selection_invalid:reason")
+    return Selection(
+        decision=decision,
+        items=[SelectionItem(id=item_id, required=True) for item_id in ids],
+        reason=reason,
     )
+
 
 
 # ---------------------------------------------------------------------------
@@ -991,19 +958,6 @@ def _tool_ref(tool: Dict[str, Any]) -> str:
     name = tool["name"]
     access = "." + name if name.isidentifier() else "[" + json.dumps(name) + "]"
     return 'tools["agent-enhancements"]' + access
-
-
-@dataclass
-class ResolvedItem:
-    """One validated package item (review 11 field table)."""
-
-    id: str
-    type: str
-    ref: str
-    delivery: str
-    purpose: str
-    note: str = ""
-    required: bool = True
 
 
 def _resolve_entry(entry: Dict[str, Any], required: bool,
@@ -1131,7 +1085,8 @@ def _resolve_tool_id(item: SelectionItem, tools: List[Dict[str, Any]]) -> Resolv
 
 
 def build_package(selection: Selection, *, agent: str = "",
-                  event: Optional[Dict[str, Any]] = None) -> Tuple[List[ResolvedItem], List[str]]:
+                  event: Optional[Dict[str, Any]] = None,
+                  tools: Optional[List[Dict[str, Any]]] = None) -> Tuple[List[ResolvedItem], List[str]]:
     """Resolve every selected ID to a canonical, readiness-checked item.
 
     Returns (package_items, unmet) where unmet lists required items
@@ -1140,7 +1095,8 @@ def build_package(selection: Selection, *, agent: str = "",
     Optional items that fail are simply dropped, with a note.
     """
     registry = _registry()
-    tools = _host_tools(agent, event or {})
+    if tools is None:
+        tools = _host_tools(agent, event or {})
     package: List[ResolvedItem] = []
     unmet: List[str] = []
     for item in selection.items:
@@ -1371,35 +1327,6 @@ def _post_json(url: str, headers: Dict[str, str], payload: Dict[str, Any],
     raise PreflightError(error if isinstance(error, str) else "network_error")
 
 
-def _extract_json_text(payload: Dict[str, Any]) -> str:
-    """OpenAI Chat Completions / Anthropic Messages text extraction with
-    explicit refusal detection (review 9 provider table)."""
-    if not isinstance(payload, dict):
-        raise PreflightError("invalid_response_shape")
-    choices = payload.get("choices")
-    if isinstance(choices, list) and choices:
-        message = choices[0].get("message") if isinstance(choices[0], dict) else None
-        if isinstance(message, dict):
-            refusal = message.get("refusal")
-            if isinstance(refusal, str) and refusal.strip():
-                raise PreflightError("refusal")
-            content = message.get("content")
-            if isinstance(content, str) and content.strip():
-                return content
-    content = payload.get("content")
-    if isinstance(content, list) and content:
-        text = "".join(
-            block.get("text", "")
-            for block in content
-            if isinstance(block, dict) and block.get("type") == "text"
-        )
-        if payload.get("stop_reason") == "refusal":
-            raise PreflightError("refusal")
-        if text.strip():
-            return text
-    raise PreflightError("empty_response")
-
-
 def parse_json_payload(text: str) -> Any:
     """Strict-ish local JSON validation: fenced or bare (review 9,
     'validasi lokal penuh')."""
@@ -1418,264 +1345,544 @@ def parse_json_payload(text: str) -> Any:
         raise PreflightError("invalid_json", type(exc).__name__) from None
 
 
-def call_openai_compatible(endpoint: str, api_key: str, model: str,
-                           system: str, user: str,
-                           deadline: Deadline) -> Any:
-    """Chat Completions on the configured base URL. Requests a strict
-    json_schema response_format; a 400 (unsupported parameter on many
-    OpenAI-compatible endpoints) triggers exactly ONE immediate
-    compatibility re-issue without response_format - a protocol
-    fallback inside the same round, never an automatic retry of a
-    failed request (review 12: SDK auto-retry stays off)."""
-    url = endpoint.rstrip("/") + "/chat/completions"
-    base_messages = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": user},
-    ]
-    payload: Dict[str, Any] = {
-        "model": model,
-        "messages": base_messages,
-        "max_tokens": MAX_OUTPUT_TOKENS,
-        "temperature": 0,
-        "response_format": {
-            "type": "json_schema",
-            "json_schema": {
-                "name": "capability_selection",
-                "schema": _SELECTION_SCHEMA,
-                "strict": True,
-            },
-        },
-    }
-    headers = {"Authorization": f"Bearer {api_key}"}
+# ---------------------------------------------------------------------------
+# Selector backends: same interface, one model call each (Modes 2 and 3)
+# ---------------------------------------------------------------------------
+
+
+def _cards_text(cards: List[Dict[str, Any]], summary_chars: int = 90) -> str:
+    """One card line per candidate; the same text in every mode."""
+    lines = []
+    for card in cards:
+        summary = (card.get("summary") or "")[:summary_chars]
+        line = f"- {card['id']}"
+        if summary:
+            line += f": {summary}"
+        if card.get("ready", "yes") not in ("yes", "unknown") and card.get("blocker"):
+            line += f" (not ready: {card['blocker'][:60]})"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def selection_user_message(intent: str, cards: List[Dict[str, Any]]) -> str:
+    """The one user message every backend receives."""
+    return (
+        f"Task:\n{intent}\n\nCandidates:\n{_cards_text(cards)}\n\n"
+        f"Call {SELECTION_FUNCTION}."
+    )
+
+
+def _tool_candidate_ids(tool_def: Dict[str, Any]) -> List[str]:
+    return list(tool_def["parameters"]["properties"]["ids"]["items"].get("enum", []))
+
+
+def _arguments_from_content(text: str, tool_def: Dict[str, Any]) -> Dict[str, Any]:
+    """Compatibility for endpoints/models that ignore tools: a JSON object in
+    the message content is accepted only if it passes the same validator."""
+    ids = _tool_candidate_ids(tool_def)
     try:
-        response = _post_json(url, headers, payload, deadline.timeout())
-    except PreflightError as exc:
-        if exc.code != "http_400":
+        payload = parse_json_payload(_strip_tool_tags(text))
+        # Some models print the whole call envelope as text.
+        if (isinstance(payload, dict) and payload.get("name") == tool_def["name"]
+                and isinstance(payload.get("arguments"), dict)
+                and set(payload) <= {"name", "arguments"}):
+            payload = payload["arguments"]
+    except PreflightError:
+        payload = _compact_text_arguments(text)
+        if payload is None:
             raise
-        payload.pop("response_format")
-        payload["messages"] = [
-            {"role": "system", "content": system + " Output JSON only."},
-            {"role": "user", "content": user},
-        ]
-        response = _post_json(url, headers, payload, deadline.timeout())
-    return parse_json_payload(_extract_json_text(response))
+    parse_selection(payload, ids)
+    return payload
 
 
-def call_anthropic_compatible(endpoint: str, api_key: str, model: str,
-                              system: str, user: str,
-                              deadline: Deadline) -> Any:
-    """Messages API on the configured base URL (append /v1/messages,
-    mirroring the Anthropic SDK base-URL semantics). JSON is enforced
-    through the prompt and validated locally in full (review 9)."""
-    url = endpoint.rstrip("/") + "/v1/messages"
-    payload = {
-        "model": model,
-        "max_tokens": MAX_OUTPUT_TOKENS,
-        "temperature": 0,
-        "system": system + " Output JSON only.",
-        "messages": [{"role": "user", "content": user}],
-    }
-    headers = {
-        "x-api-key": api_key,
-        "anthropic-version": "2023-06-01",
-    }
-    response = _post_json(url, headers, payload, deadline.timeout())
-    return parse_json_payload(_extract_json_text(response))
+def _strip_tool_tags(text: str) -> str:
+    """Drop one surrounding <tools>/<tool_call> wrapper some models emit."""
+    match = re.fullmatch(r"\s*<(tools|tool_call)>(.*)</\1>\s*", text, re.S)
+    return match.group(2) if match else text
 
 
-def call_ollama_compatible(endpoint: str, model: str, system: str, user: str,
-                           deadline: Deadline, config: ModelConfig,
-                           format_schema: Optional[Dict[str, Any]] = None) -> Any:
-    """Ollama Chat API at /api/chat. JSON enforced through prompt and
-    validated locally. No authentication required for local instance."""
-    url = endpoint.rstrip("/") + "/api/chat"
-    payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": system + " Output JSON only."},
-            {"role": "user", "content": user},
-        ],
-        "options": {
-            "temperature": 0,
-            "num_predict": config.max_output_tokens,
-            "num_ctx": config.context_length,
-        },
-        "keep_alive": config.keep_alive,
-        "stream": False,
-        "format": format_schema if format_schema is not None else "json",
-    }
-    headers = {"Content-Type": "application/json"}
-    response = _post_json(url, headers, payload, deadline.timeout())
-    # Ollama returns: {"model": "...", "message": {"role": "assistant", "content": "..."}, "done": true}
-    if not isinstance(response, dict):
-        raise PreflightError("invalid_response_shape")
-    message = response.get("message")
+_COMPACT_ARGUMENTS = re.compile(
+    r"\s*(selected|abstain)(?:\s*[,:]\s*|\s+)?([^\s,]+(?:\s*,\s*[^\s,]+)*)?\s*\.?\s*")
+
+
+def _compact_text_arguments(text: str) -> Optional[Dict[str, Any]]:
+    """Small local models often render the select_capabilities call as
+    ``selected, <id>, <id>`` text instead of a structured tool call. That
+    exact shape maps to the same arguments; anything else is rejected, and
+    the result still has to pass the shared validator (ids must be in C)."""
+    match = _COMPACT_ARGUMENTS.fullmatch(text.strip()[:2000])
+    if not match:
+        return None
+    ids = [part.strip() for part in (match.group(2) or "").split(",") if part.strip()]
+    return {"decision": match.group(1), "ids": ids}
+
+
+def _arguments_from_message(message: Any, tool_def: Dict[str, Any]) -> Dict[str, Any]:
+    """Read the arguments of the selection call from an OpenAI/Ollama style
+    assistant message (tool call first, validated content JSON second)."""
     if not isinstance(message, dict):
         raise PreflightError("invalid_response_shape")
+    refusal = message.get("refusal")
+    if isinstance(refusal, str) and refusal.strip():
+        raise PreflightError("refusal")
+    calls = message.get("tool_calls")
+    if isinstance(calls, list) and calls:
+        function = calls[0].get("function") if isinstance(calls[0], dict) else None
+        if not isinstance(function, dict) or function.get("name") != tool_def["name"]:
+            raise PreflightError("unexpected_tool_call")
+        arguments = function.get("arguments")
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except ValueError:
+                raise PreflightError("invalid_json") from None
+        if not isinstance(arguments, dict):
+            raise PreflightError("invalid_tool_arguments")
+        return arguments
     content = message.get("content")
-    if not isinstance(content, str) or not content.strip():
+    if isinstance(content, str) and content.strip():
+        return _arguments_from_content(content, tool_def)
+    raise PreflightError("empty_response")
+
+
+class SelectorBackend:
+    """``select(intent, candidates, tool_def, deadline) -> arguments dict``."""
+
+    name = ""
+
+    def select(self, intent: str, candidates: List[Dict[str, Any]],
+               tool_def: Dict[str, Any], deadline: Deadline) -> Dict[str, Any]:
+        raise NotImplementedError
+
+
+class OpenAICompatibleSelector(SelectorBackend):
+    """Chat Completions on the configured base URL with a forced function
+    call. A 400 (some endpoints reject a forced tool_choice) triggers exactly
+    ONE immediate protocol re-issue without tool_choice, never a retry of a
+    failed request (SDK auto-retry stays off)."""
+
+    name = "openai-compatible"
+
+    def __init__(self, endpoint: str, api_key: str, model: str) -> None:
+        self.endpoint, self.api_key, self.model = endpoint, api_key, model
+
+    def select(self, intent, candidates, tool_def, deadline):
+        url = self.endpoint.rstrip("/") + "/chat/completions"
+        payload: Dict[str, Any] = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": SELECTOR_SYSTEM},
+                {"role": "user",
+                 "content": selection_user_message(intent, candidates)},
+            ],
+            "max_tokens": MAX_OUTPUT_TOKENS,
+            "temperature": 0,
+            "tools": [{"type": "function", "function": tool_def}],
+            "tool_choice": {"type": "function",
+                            "function": {"name": tool_def["name"]}},
+        }
+        headers = {"Authorization": f"Bearer {self.api_key}"}
+        try:
+            response = _post_json(url, headers, payload, deadline.timeout())
+        except PreflightError as exc:
+            if exc.code != "http_400":
+                raise
+            payload.pop("tool_choice")
+            response = _post_json(url, headers, payload, deadline.timeout())
+        choices = response.get("choices") if isinstance(response, dict) else None
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise PreflightError("invalid_response_shape")
+        return _arguments_from_message(choices[0].get("message"), tool_def)
+
+
+class AnthropicCompatibleSelector(SelectorBackend):
+    """Messages API (base URL + /v1/messages) with a forced tool_use."""
+
+    name = "anthropic-compatible"
+
+    def __init__(self, endpoint: str, api_key: str, model: str) -> None:
+        self.endpoint, self.api_key, self.model = endpoint, api_key, model
+
+    def select(self, intent, candidates, tool_def, deadline):
+        url = self.endpoint.rstrip("/") + "/v1/messages"
+        payload = {
+            "model": self.model,
+            "max_tokens": MAX_OUTPUT_TOKENS,
+            "temperature": 0,
+            "system": SELECTOR_SYSTEM,
+            "messages": [{"role": "user",
+                          "content": selection_user_message(intent, candidates)}],
+            "tools": [{"name": tool_def["name"],
+                       "description": tool_def["description"],
+                       "input_schema": tool_def["parameters"]}],
+            "tool_choice": {"type": "tool", "name": tool_def["name"]},
+        }
+        headers = {"x-api-key": self.api_key, "anthropic-version": "2023-06-01"}
+        response = _post_json(url, headers, payload, deadline.timeout())
+        blocks = response.get("content") if isinstance(response, dict) else None
+        if not isinstance(blocks, list):
+            raise PreflightError("invalid_response_shape")
+        if response.get("stop_reason") == "refusal":
+            raise PreflightError("refusal")
+        for block in blocks:
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                if block.get("name") != tool_def["name"] \
+                        or not isinstance(block.get("input"), dict):
+                    raise PreflightError("unexpected_tool_call")
+                return block["input"]
+        text = "".join(block.get("text", "") for block in blocks
+                       if isinstance(block, dict) and block.get("type") == "text")
+        if text.strip():
+            return _arguments_from_content(text, tool_def)
         raise PreflightError("empty_response")
-    return parse_json_payload(content)
 
 
-def call_model(config: ModelConfig, system: str, user: str,
-               deadline: Deadline, api_key: str) -> Any:
+class OllamaSelector(SelectorBackend):
+    """Ollama ``/api/chat`` with function calling (loopback only)."""
+
+    name = "ollama"
+
+    def __init__(self, config: ModelConfig) -> None:
+        self.config = config
+
+    def select(self, intent, candidates, tool_def, deadline):
+        config = self.config
+        if not _valid_ollama_endpoint(config.endpoint):
+            raise PreflightError("mode3_settings_invalid:endpoint")
+        url = config.endpoint.rstrip("/") + "/api/chat"
+        payload: Dict[str, Any] = {
+            "model": config.model,
+            "messages": [
+                {"role": "system", "content": SELECTOR_SYSTEM},
+                {"role": "user",
+                 "content": selection_user_message(intent, candidates)},
+            ],
+            "tools": [{"type": "function", "function": tool_def}],
+            "options": {
+                "temperature": 0,
+                "num_predict": max(config.max_output_tokens,
+                                   MODE3_MIN_OUTPUT_TOKENS),
+                "num_ctx": max(config.context_length,
+                               MODE3_MIN_CONTEXT_LENGTH),
+            },
+            "keep_alive": config.keep_alive,
+            "stream": False,
+            "think": bool(config.think),
+        }
+        response = _post_json(url, {"Content-Type": "application/json"},
+                              payload, deadline.timeout())
+        if not isinstance(response, dict):
+            raise PreflightError("invalid_response_shape")
+        return _arguments_from_message(response.get("message"), tool_def)
+
+
+def _make_selector(config: ModelConfig, snapshot: Dict[str, Any]
+                   ) -> Tuple[Optional[SelectorBackend], str]:
+    """The backend for a mode (None for Mode 1: the host model selects) and
+    the Mode 2 key string to strip from the intent."""
+    if config.mode == MODE_NATIVE:
+        return None, ""
     if config.mode == MODE_CUSTOM:
+        api_key = resolve_api_key(config, snapshot)
+        if not api_key:
+            raise PreflightError("api_key_unavailable")
         if config.sdk == "openai":
-            return call_openai_compatible(
-                config.endpoint, api_key, config.model, system, user, deadline)
+            return OpenAICompatibleSelector(config.endpoint, api_key, config.model), api_key
         if config.sdk == "anthropic":
-            return call_anthropic_compatible(
-                config.endpoint, api_key, config.model, system, user, deadline)
+            return AnthropicCompatibleSelector(config.endpoint, api_key, config.model), api_key
         raise PreflightError("mode2_settings_invalid:sdk")
     if config.mode == MODE_LOCAL:
-        return call_ollama_compatible(
-            config.endpoint, config.model, system, user, deadline, config)
+        # Readiness first; the selection budget starts after it, so a slow
+        # /api/tags check cannot consume the model's deadline.
+        _ensure_lifecycle_worker(config)
+        provision_result = _mode3_readiness(config)
+        if not provision_result.success:
+            raise PreflightError("ollama_provision_failed",
+                                 provision_result.message)
+        return OllamaSelector(config), ""
     raise PreflightError("invalid_mode")
 
 
 # ---------------------------------------------------------------------------
-# Catalog view for the selector (review 8: compact catalog, staged access)
+# Candidate sets: persisted per prompt, uniformly for every mode
+# ---------------------------------------------------------------------------
+
+_TOKEN_RE = re.compile(r"^cs-[0-9a-f]{24}$")
+_MAX_RECORD_BYTES = 256 * 1024
+
+
+def candidate_set_dir() -> Path:
+    from project_paths import state_root
+    return state_root() / "preflight" / "candidate-sets"
+
+
+def _candidate_token(agent: str, intent: str, ids: List[str], now: float) -> str:
+    bucket = int(now // 60)
+    raw = "\0".join([agent, intent, ",".join(ids), str(bucket)])
+    return "cs-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def _prune_candidate_sets(directory: Path, now: float, keep: Path) -> None:
+    """Drop expired entries and keep at most CANDIDATE_SET_MAX_ENTRIES
+    (newest first); the entry just written is never pruned."""
+    entries = []
+    for path in directory.glob("*.json"):
+        if path == keep:
+            continue
+        try:
+            entries.append((path.stat().st_mtime, path))
+        except OSError:
+            continue
+    entries.sort(key=lambda item: item[0], reverse=True)
+    for index, (mtime, path) in enumerate(entries):
+        if (now - mtime > CANDIDATE_SET_TTL_SECONDS
+                or index >= CANDIDATE_SET_MAX_ENTRIES - 1):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
+def store_candidate_set(agent: str, intent: str, cards: List[Dict[str, Any]],
+                        host_tools: List[Dict[str, Any]], revision: str,
+                        *, now: Optional[float] = None) -> str:
+    """Atomically persist the candidate set (0600 file in a 0700 directory),
+    prune expired entries and cap the count. The intent itself is not stored."""
+    now = time.time() if now is None else now
+    ids = [card["id"] for card in cards]
+    token = _candidate_token(agent, intent, ids, now)
+    record = {
+        "version": 1,
+        "token": token,
+        "agent": agent,
+        "created_at": now,
+        "expires_at": now + CANDIDATE_SET_TTL_SECONDS,
+        "registry_revision": revision,
+        "candidates": [
+            {key: card[key] for key in ("id", "type", "name", "summary", "ready", "blocker")
+             if key in card} for card in cards],
+        "host_tools": host_tools,
+    }
+    directory = candidate_set_dir()
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        os.chmod(directory.parent, 0o700)
+        os.chmod(directory, 0o700)
+        fd, tmp = tempfile.mkstemp(prefix=".tmp-", suffix=".json", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(record, handle)
+                handle.flush()
+                os.fsync(handle.fileno())
+            target = directory / f"{token}.json"
+            os.replace(tmp, target)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        _prune_candidate_sets(directory, time.time(), target)
+    except OSError:
+        raise PreflightError("candidate_set_unavailable") from None
+    return token
+
+
+def load_candidate_set(token: Any, *, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """The stored record, or None when the token is malformed, unknown or expired."""
+    if not isinstance(token, str) or not _TOKEN_RE.match(token):
+        return None
+    now = time.time() if now is None else now
+    path = candidate_set_dir() / f"{token}.json"
+    try:
+        if path.is_symlink():
+            return None
+        with open(path, "rb") as handle:
+            raw = handle.read(_MAX_RECORD_BYTES + 1)
+        if len(raw) > _MAX_RECORD_BYTES:
+            return None
+        record = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return None
+    if (not isinstance(record, dict) or record.get("token") != token
+            or type(record.get("expires_at")) not in (int, float)
+            or record["expires_at"] <= now
+            or not isinstance(record.get("agent"), str)
+            or not isinstance(record.get("registry_revision"), str)
+            or not isinstance(record.get("host_tools"), list)
+            or not isinstance(record.get("candidates"), list)
+            or not all(isinstance(c, dict) and isinstance(c.get("id"), str)
+                       for c in record["candidates"])):
+        return None
+    return record
+
+
+# ---------------------------------------------------------------------------
+# The shared pipeline (steps 1-7); only the selector model differs per mode
 # ---------------------------------------------------------------------------
 
 
-def _catalog_overview() -> str:
+def prepare_intent(prompt: str, snapshot: Optional[Dict[str, Any]],
+                   secret: str = "") -> str:
+    """Redacted, bounded intent: identical for every mode."""
+    intent = _api_config().redact(prompt, snapshot)
+    if secret:
+        intent = intent.replace(secret, "[redacted]")
+    return intent[:MAX_INTENT_CHARS]
+
+
+def retrieve_candidates(intent: str, agent: str,
+                        tools: Optional[List[Dict[str, Any]]] = None
+                        ) -> List[Dict[str, Any]]:
+    """Candidate set C: the same registry retrieval for every mode, scoped
+    to the host and limited to what is deliverable in this host session.
+
+    A card stays only if the resolution ``build_package`` uses
+    (``_resolve_entry`` with required=True and the same host ``tools``)
+    proves it: cheap local file and configuration checks, no network. More
+    than CANDIDATE_LIMIT cards are fetched (up to CANDIDATE_FETCH_LIMIT, in
+    bounded pages) so C still fills after filtering. ``deliver_selection``
+    re-checks at delivery time (defence in depth).
+    """
     registry = _registry()
-    counts: Dict[str, int] = {}
-    for entry in registry.load_all_entries():
-        counts[entry["type"]] = counts.get(entry["type"], 0) + 1
-    parts = [f"{count} {kind}s" for kind, count in sorted(counts.items())]
-    return "Catalog: " + ", ".join(parts) + "."
+    try:
+        registry.set_current_host(agent)
+    except ValueError:
+        registry.set_current_host(None)
+    tools = tools or []
+    page_size = 10
+    seen = set()
+    cards: List[Dict[str, Any]] = []
+    for offset in range(0, CANDIDATE_FETCH_LIMIT, page_size):
+        found = registry.paged_search(intent, offset=offset, limit=page_size)
+        for card in (found.get("cards") if isinstance(found, dict) else None) or []:
+            if not (isinstance(card, dict) and isinstance(card.get("id"), str)
+                    and card["id"]) or card["id"] in seen:
+                continue
+            seen.add(card["id"])
+            entry = registry.find_entry(card["id"])
+            if entry is None or entry.get("id") != card["id"]:
+                continue
+            if _resolve_entry(entry, True, tools).delivery == "unavailable":
+                continue
+            cards.append(card)
+            if len(cards) >= CANDIDATE_LIMIT:
+                return cards
+        if not (isinstance(found, dict) and found.get("has_more")):
+            break
+    return cards
 
 
-def _cards_text(cards: List[Dict[str, Any]]) -> str:
-    lines = []
-    for card in cards:
-        ready = card.get("ready", "unknown")
-        blocker = f" - {card['blocker']}" if card.get("blocker") else ""
-        lines.append(
-            f"- {card['id']} [{card['type']}] "
-            f"{(card.get('summary') or '')[:90]} (ready: {ready}{blocker})"
+def deliver_selection(selection: Selection, record: Dict[str, Any],
+                      deadline: Deadline) -> str:
+    """Steps 6-7: resolve, prove delivery, render. ``""`` means abstain.
+
+    Every selected id is required: one undeliverable id raises (Mode 0
+    fallback) instead of producing partial output.
+    """
+    if selection.decision == "abstain":
+        return ""
+    revision = record["registry_revision"]
+    items, unmet = build_package(selection, agent=record["agent"],
+                                 tools=record["host_tools"])
+    if unmet:
+        raise PreflightError("required_capability_unavailable",
+                             "; ".join(unmet)[:160])
+    if not items:
+        return ""
+    if registry_revision() != revision:
+        raise PreflightError("registry_changed")
+    if deadline.expired:
+        raise PreflightError("timeout")
+    context = render_package(items, revision)
+    if registry_revision() != revision:
+        raise PreflightError("registry_changed")
+    if deadline.expired:
+        raise PreflightError("timeout")
+    return context
+
+
+def render_host_cards(token: str, cards: List[Dict[str, Any]], revision: str) -> str:
+    """Mode 1 injection: the candidate cards plus the directive that tells
+    the host model to make the selection call itself."""
+    ctx_budget = _budget()
+    directive = (
+        f"Select: call MCP tool {HOST_SELECTION_TOOL} once with "
+        f'candidate_set="{token}" and {_SELECTION_RULES}. It returns the '
+        "validated package; if the tool is unavailable, work from these cards."
+    )
+    for summary_chars in (80, 60, 40, 0):
+        text = (
+            f"AgentEnhancements preflight (mode 1): candidate capabilities "
+            f"(registry rev {revision}):\n"
+            f"{_cards_text(cards, summary_chars)}\n{directive}"
         )
-    return "\n".join(lines)
+        if ctx_budget.approx_tokens(text) <= ctx_budget.MAX_SKILL_CARDS:
+            return text
+    raise PreflightError("package_budget_exceeded")
 
 
-def _round_one_user(prompt: str, candidates: Dict[str, Any]) -> str:
-    return (
-        "Task intent (bounded excerpt):\n"
-        f"{prompt[:MAX_INTENT_CHARS]}\n\n"
-        f"{_catalog_overview()}\n"
-        "Initial candidate cards (ranked locally):\n"
-        f"{_cards_text(candidates['cards'])}\n"
-        "Answer with the JSON selection. Use decision=lookup with focused "
-        "queries if these cards are not enough to decide."
-    )
-
-
-def _round_two_user(prompt: str, lookups: List[Dict[str, Any]]) -> str:
-    sections = []
-    for lookup in lookups:
-        header = (f"Query {lookup['query'][:MAX_QUERY_CHARS]!r}: "
-                  f"{lookup['matched']} matched, showing {lookup['sent']}"
-                  + (", more available" if lookup.get("has_more") else ""))
-        sections.append(header + "\n" + _cards_text(lookup["cards"]))
-    return (
-        "Task intent (bounded excerpt):\n"
-        f"{prompt[:MAX_INTENT_CHARS]}\n\n"
-        "Additional catalog cards you requested:\n"
-        + "\n\n".join(sections)
-        + "\n\nAnswer with the JSON selection (lookup is no longer "
-          "available in this round)."
-    )
-
-
-def run_custom_selection(prompt: str, config: ModelConfig,
-                         deadline: Deadline, api_key: str, *,
-                         snapshot: Optional[Dict[str, Any]] = None) -> Selection:
-    """Mode 2: at most two inference rounds, bounded catalog reads,
-    every failure mapped to a PreflightError code."""
-    # The selector gets intent, never credentials embedded in a prompt. Redact
-    # before ranking/truncation so a credential cannot survive as a prefix or
-    # reappear on the optional lookup round.
-    redact = _api_config().redact
-    prompt = redact(prompt, snapshot)
-    if api_key:
-        prompt = prompt.replace(api_key, "[redacted]")
-    prompt = prompt[:MAX_INTENT_CHARS]
-    registry = _registry()
-    candidates = registry.paged_search(prompt, limit=MAX_SEARCH_HINTS)
-    user = _round_one_user(prompt, candidates)
-    for round_no in range(MAX_INFERENCE_ROUNDS):
-        if deadline.expired:
-            raise PreflightError("timeout")
-        payload = call_model(config, SELECTOR_SYSTEM, user, deadline, api_key)
-        if deadline.expired:
-            raise PreflightError("timeout")
-        selection = parse_selection(payload)
-        if selection.decision != "lookup":
-            return selection
-        if round_no == MAX_INFERENCE_ROUNDS - 1:
-            # A second lookup request cannot be served: unresolved.
-            raise PreflightError("lookup_round_exceeded")
-        lookups = []
-        for query in selection.queries:
-            if deadline.expired:
-                raise PreflightError("timeout")
-            lookups.append(registry.paged_search(query, limit=5))
-        user = _round_two_user(prompt, lookups)
-    raise PreflightError("lookup_round_exceeded")  # unreachable guard
-
-
-def run_local_selection(prompt: str, config: ModelConfig,
-                        deadline: Deadline, *,
-                        snapshot: Optional[Dict[str, Any]] = None) -> Selection:
-    """Mode 3: one compact Ollama round over the top ranked candidate ids.
-
-    A CPU-only 270M model needs a short prompt and a schema-bound answer;
-    the full two-round catalog protocol is too slow and too ambiguous for
-    it. Every failure still maps to a PreflightError code.
-    """
-    # The selector gets intent, never credentials embedded in a prompt.
-    redact = _api_config().redact
-    prompt = redact(prompt, snapshot)[:MAX_INTENT_CHARS]
-    registry = _registry()
-    candidates = registry.paged_search(prompt, limit=MODE3_MAX_CANDIDATES)
-    cards = candidates.get("cards") if isinstance(candidates, dict) else None
-    ids = [card["id"] for card in (cards or [])
-           if isinstance(card, dict) and isinstance(card.get("id"), str)]
-    if not ids:
-        # Nothing local to offer; calling the model would only burn latency.
-        return Selection(decision="abstain", reason="no_candidates")
-
+def run_selection_pipeline(agent: str, prompt: str, event: Dict[str, Any],
+                           selector: Optional[SelectorBackend],
+                           deadline: Deadline, *, secret: str = "",
+                           snapshot: Optional[Dict[str, Any]] = None) -> str:
+    """Steps 1-7 for every mode. ``selector`` is the only difference:
+    None means the host model makes the call (Mode 1, via host_selection)."""
+    revision = registry_revision()
+    intent = prepare_intent(prompt, snapshot, secret)
+    tools = _host_tools(agent, event)
+    cards = retrieve_candidates(intent, agent, tools)
+    if not cards:
+        return ""  # nothing to offer; a model call would only burn latency
+    token = store_candidate_set(agent, intent, cards, tools, revision)
+    if selector is None:
+        return render_host_cards(token, cards, revision)
+    ids = [card["id"] for card in cards]
     if deadline.expired:
         raise PreflightError("timeout")
-    compact_config = replace(
-        config,
-        max_output_tokens=min(config.max_output_tokens,
-                              MODE3_MAX_OUTPUT_TOKENS),
-    )
-    payload = call_ollama_compatible(
-        config.endpoint, config.model, MODE3_SELECTOR_SYSTEM,
-        _compact_round_user(prompt, ids), deadline, compact_config,
-        format_schema=_compact_selection_schema(ids),
-    )
+    arguments = selector.select(intent, cards, selection_tool_definition(ids),
+                                deadline)
     if deadline.expired:
         raise PreflightError("timeout")
-    return parse_compact_local_selection(payload, ids)
+    selection = parse_selection(arguments, ids)
+    record = {"agent": agent, "registry_revision": revision, "host_tools": tools}
+    return deliver_selection(selection, record, deadline)
 
 
-def run_native_selection(prompt: str, config: ModelConfig,
-                         deadline: Deadline, *,
-                         snapshot: Optional[Dict[str, Any]] = None) -> Selection:
-    """Mode 1: native - the host agent's own model selects.
+def host_selection(arguments: Dict[str, Any], *, agent: str = "") -> Dict[str, Any]:
+    """Mode 1 tool body (MCP ``ae_select_capabilities``). Never raises.
 
-    AE makes no selector call of its own. preflight_context renders the
-    bounded candidate cards (the Mode 0 render) and the host model picks
-    from them inside its normal turn, so Mode 1 never injects less
-    guidance than Mode 0 and never adds network egress.
+    ``agent`` is an annotation only: the authoritative host is the one stored
+    with the candidate set. No network; one bounded file read.
+    Returns ``{"ok": bool, "context": str, "error": str}``.
     """
-    return Selection(decision="native", items=[], queries=[],
-                     reason="native mode: host agent selects from cards")
+    stale = ("candidate_set unknown or expired; continue with the cards you "
+             "already have")
+    try:
+        if not isinstance(arguments, dict):
+            raise PreflightError("selection_invalid:not_an_object")
+        record = load_candidate_set(arguments.get("candidate_set"))
+        if record is None:
+            return {"ok": False, "context": "", "error": stale}
+        ids = [card["id"] for card in record["candidates"]]
+        payload = {k: v for k, v in arguments.items() if k != "candidate_set"}
+        selection = parse_selection(payload, ids)
+        try:
+            _registry().set_current_host(record["agent"])
+        except ValueError:
+            _registry().set_current_host(None)
+        context = deliver_selection(selection, record,
+                                    Deadline(MODE1_DEADLINE_SECONDS))
+        return {"ok": True, "context": context, "error": ""}
+    except PreflightError as exc:
+        _diagnose(f"host selection rejected ({exc.code})")
+        return {"ok": False, "context": "",
+                "error": f"{exc.code}: use only ids from the cards; or continue "
+                         "with the cards you already have"}
+    except Exception as exc:  # noqa: BLE001 - the tool must never raise
+        _diagnose(f"host selection failed ({type(exc).__name__})")
+        return {"ok": False, "context": "",
+                "error": "selection failed; continue with the cards you already have"}
 
 
 def mode3_fast_readiness(config: ModelConfig) -> ProvisionResult:
@@ -1811,21 +2018,21 @@ def preflight_context(
 ) -> PreflightResult:
     """The one entry point runtime.py calls on UserPromptSubmit.
 
-    Never raises: any failure returns the Mode 0 render (the caller's
-    legacy ``skill_context``) with a diagnosis. Memory effects stay in
+    Mode 0 renders the caller's legacy ``skill_context``. Modes 1-3 run the
+    one shared pipeline (run_selection_pipeline); they differ only in which
+    model makes the select_capabilities call. Never raises: any failure
+    returns the Mode 0 render with a diagnosis. Memory effects stay in
     runtime.py and run exactly once regardless of the mode.
     """
-    # Set current host for registry host-scoped filtering
-    registry = _registry()
-    if hasattr(registry, 'set_current_host'):
-        registry.set_current_host(agent)
-
     config, snapshot = _read_model_snapshot()
     if config.diagnosis:
         _diagnose(f"preflight config rejected ({config.diagnosis}); running Mode 0")
     if config.mode == MODE_DISABLED:
-        # Notify lifecycle of mode 0 (no-op safe)
         _notify_lifecycle_mode_change(0, config, snapshot)
+        try:
+            _registry().set_current_host(agent)
+        except ValueError:
+            pass
         return PreflightResult(
             context=fallback(agent, prompt),
             requested_mode=MODE_DISABLED,
@@ -1834,80 +2041,13 @@ def preflight_context(
         )
 
     try:
-        revision = registry_revision()
-        # Notify lifecycle of mode change (for all modes)
         _notify_lifecycle_mode_change(config.mode, config, snapshot)
-
-        # Mode 1: Native (host agent model) - routes to host agent's model
-        # Mode 2: Custom endpoint
-        # Mode 3: Local Ollama (auto-provisions)
-        if config.mode == MODE_NATIVE:
-            # Mode 1: no AE selector call. The host agent's own model picks
-            # from the bounded candidate cards (the Mode 0 render), so Mode 1
-            # never injects less guidance than Mode 0 and adds no egress.
-            deadline = Deadline(deadline_seconds_for_config(config))
-            run_native_selection(prompt, config, deadline, snapshot=snapshot)
-            return PreflightResult(
-                context=fallback(agent, prompt),
-                requested_mode=MODE_NATIVE,
-                effective_mode=MODE_NATIVE,
-            )
-        if config.mode == MODE_CUSTOM:
-            deadline = Deadline(deadline_seconds_for_config(config))
-            # Mode 2: Custom endpoint
-            api_key = resolve_api_key(config, snapshot)
-            if not api_key:
-                raise PreflightError("api_key_unavailable")
-            selection = run_custom_selection(prompt, config, deadline, api_key,
-                                             snapshot=snapshot)
-        elif config.mode == MODE_LOCAL:
-            # Mode 3: readiness first; the selection budget starts after it,
-            # so a slow /api/tags check cannot consume the model's deadline.
-            # Ensure worker is running for background provisioning
-            _ensure_lifecycle_worker(config)
-
-            provision_result = _mode3_readiness(config)
-            if not provision_result.success:
-                raise PreflightError("ollama_provision_failed",
-                                     provision_result.message)
-
-            deadline = Deadline(deadline_seconds_for_config(config))
-            selection = run_local_selection(prompt, config, deadline, snapshot=snapshot)
-        else:
-            raise PreflightError("invalid_mode")
-
-        if selection.decision == "abstain":
-            return PreflightResult(
-                context="", requested_mode=config.mode,
-                effective_mode=config.mode,
-            )
-        if selection.decision == "unresolved":
-            raise PreflightError("selection_unresolved", selection.reason[:80])
-
-        items, unmet = build_package(selection, agent=agent, event=event)
-        if unmet:
-            raise PreflightError(
-                "required_capability_unavailable",
-                "; ".join(unmet)[:160],
-            )
-        if not items:
-            # selected with zero usable items behaves like abstain
-            return PreflightResult(
-                context="", requested_mode=config.mode,
-                effective_mode=config.mode,
-            )
-        if registry_revision() != revision:
-            raise PreflightError("registry_changed")
-        if deadline.expired:
-            raise PreflightError("timeout")
-        context = render_package(items, revision)
-        _host_tools(agent, event)
-        if registry_revision() != revision:
-            raise PreflightError("registry_changed")
-        if deadline.expired:
-            raise PreflightError("timeout")
-        # Mark the local model as loaded only after a successful Mode 3 render.
-        if config.mode == MODE_LOCAL:
+        selector, secret = _make_selector(config, snapshot)
+        deadline = Deadline(deadline_seconds_for_config(config))
+        context = run_selection_pipeline(
+            agent, prompt, event, selector, deadline,
+            secret=secret, snapshot=snapshot)
+        if config.mode == MODE_LOCAL and context:
             _touch_lifecycle_used(config)
         return PreflightResult(
             context=context,
@@ -1915,9 +2055,7 @@ def preflight_context(
             effective_mode=config.mode,
         )
     except PreflightError as exc:
-        _diagnose(
-            f"mode {config.mode} -> 0 fallback ({exc.code})"
-        )
+        _diagnose(f"mode {config.mode} -> 0 fallback ({exc.code})")
         return PreflightResult(
             context=fallback(agent, prompt),
             requested_mode=config.mode,
@@ -1925,8 +2063,7 @@ def preflight_context(
             fallback_reason=exc.code,
         )
     except Exception as exc:  # noqa: BLE001 - the hook must never fail
-        _diagnose(f"mode {config.mode} -> 0 fallback "
-                  f"({type(exc).__name__})")
+        _diagnose(f"mode {config.mode} -> 0 fallback ({type(exc).__name__})")
         return PreflightResult(
             context=fallback(agent, prompt),
             requested_mode=config.mode,
@@ -1972,32 +2109,57 @@ def _touch_lifecycle_used(config: Any) -> None:
 def status_report() -> Dict[str, Any]:
     """Redacted, doctor-friendly summary of the preflight config."""
     config, snapshot = _read_model_snapshot()
+    active = not config.diagnosis
     report: Dict[str, Any] = {
         "config_file": str(model_config_path()),
         "requested_mode": config.mode,
-        "effective_mode": config.mode if not config.diagnosis else MODE_DISABLED,
+        "effective_mode": config.mode if active else MODE_DISABLED,
         "diagnosis": config.diagnosis,
     }
-    if config.mode == MODE_NATIVE and not config.diagnosis:
-        # Mode 1: Native - uses host agent's model automatically
-        report["note"] = "uses host agent's model automatically"
-    elif config.mode == MODE_CUSTOM and not config.diagnosis:
+    if config.mode != MODE_DISABLED and active:
+        report["backend"] = {
+            MODE_NATIVE: "host-native",
+            MODE_CUSTOM: f"{config.sdk}-compatible",
+            MODE_LOCAL: "ollama",
+        }[config.mode]
+        report["pipeline"] = {
+            "function": SELECTION_FUNCTION,
+            "host_tool": HOST_SELECTION_TOOL,
+            "candidate_limit": CANDIDATE_LIMIT,
+            "max_selected": MAX_SELECTED,
+            "max_intent_chars": MAX_INTENT_CHARS,
+            "candidate_set_ttl_seconds": CANDIDATE_SET_TTL_SECONDS,
+            "deadline_seconds": deadline_seconds_for_config(config),
+        }
+    if config.mode == MODE_NATIVE and active:
+        report["note"] = ("the host agent's own model calls "
+                          f"{HOST_SELECTION_TOOL}; no AE model call")
+        report["ready"] = True
+        report["readiness"] = "host model selects; no AE model call"
+    elif config.mode == MODE_CUSTOM and active:
         report["endpoint"] = config.endpoint
         report["sdk"] = config.sdk
         report["model"] = config.model
         report["api_key_ref"] = config.api_key_ref
         report["api_key_present"] = bool(snapshot.get("api_keys", {}).get(config.api_key_ref))
+        report["ready"] = report["api_key_present"]
+        report["readiness"] = ("api key present" if report["ready"]
+                               else "api key missing")
         if not report["api_key_present"]:
             report["effective_mode"] = MODE_DISABLED
             report["diagnosis"] = "api_key_unavailable"
-    elif config.mode == MODE_LOCAL and not config.diagnosis:
+    elif config.mode == MODE_LOCAL and active:
         report["provider"] = config.provider
         report["endpoint"] = config.endpoint
         report["model"] = config.model
         report["device"] = config.device
         report["context_length"] = config.context_length
-        report["max_output_tokens"] = config.max_output_tokens
-        report["auto_install"] = config.auto_install if hasattr(config, 'auto_install') else False
+        report["effective_context_length"] = max(config.context_length,
+                                                 MODE3_MIN_CONTEXT_LENGTH)
+        report["max_output_tokens"] = max(config.max_output_tokens,
+                                          MODE3_MIN_OUTPUT_TOKENS)
+        report["think"] = config.think
+        report["auto_install"] = config.auto_install
 
         # Live readiness (one loopback /api/tags read, 0.5 s): in-process
         # monitor state is empty in a fresh doctor/status process.

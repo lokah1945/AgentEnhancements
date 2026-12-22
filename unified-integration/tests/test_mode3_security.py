@@ -33,6 +33,11 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import adaptive_preflight as ap
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from preflight_local import (pick_from_candidates, select_with_ollama,  # noqa: E402
+                             tool_call_message)
+
+SELECT_PROMPT = "write python unit tests with pytest"
 
 
 class OllamaFixture:
@@ -62,6 +67,8 @@ class OllamaFixture:
                 if outer.delay:
                     time.sleep(outer.delay)
                 item = outer.responses.pop(0) if outer.responses else None
+                if callable(item):
+                    item = item(body)
                 if item is None:
                     status, document = 200, {"message": {"content": "{}"}}
                 elif isinstance(item, tuple):
@@ -124,7 +131,7 @@ class OllamaFixture:
         """Return a response with valid JSON but invalid schema (missing required fields)."""
         return {
             "model": "functiongemma:270m",
-            "message": {"role": "assistant", "content": '{"decision": "selected"}'},
+            "message": {"role": "assistant", "content": '{"decision": "selected", "ids": []}'},
             "done": True
         }
 
@@ -133,11 +140,7 @@ class OllamaFixture:
         """Return a response with a fictitious capability ID."""
         return {
             "model": "functiongemma:270m",
-            "message": {"role": "assistant", "content": json.dumps({
-                "decision": "selected",
-                "id": "skill:nonexistent-skill-12345"
-            })},
-            "done": True
+            **tool_call_message("selected", ["skill:nonexistent-skill-12345"])
         }
 
 
@@ -155,13 +158,18 @@ class PreflightTestCase:
             "HOME": str(self.root / "home"),
             "XDG_CONFIG_HOME": str(self.root / "home" / ".config"),
         }
+        self._saved_env = {key: os.environ.get(key) for key in self.env}
         for key, value in self.env.items():
             os.environ[key] = value
         self.module = ap
 
     def cleanup(self):
         for key in self.env:
-            os.environ.pop(key, None)
+            previous = getattr(self, '_saved_env', {}).get(key)
+            if previous is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = previous
         self.tmp.cleanup()
 
     def write_model(self, document):
@@ -265,7 +273,7 @@ def test_no_credentials_in_prompts_redaction():
     """Test that credentials are redacted from prompts before sending to LLM."""
     tc = PreflightTestCase()
     try:
-        fixture = OllamaFixture([OllamaFixture.selection("abstain")])
+        fixture = OllamaFixture([pick_from_candidates("abstain")])
         # Add a configured API key to the config
         tc.write_model({
             "mode": 3,
@@ -283,21 +291,20 @@ def test_no_credentials_in_prompts_redaction():
             # The redaction catches:
             # 1. Configured keys from api_keys in config
             # 2. Known patterns like sk-..., ghp_..., password=xxx, api_key=xxx, etc.
-            prompt = "My API key is sk-1234567890abcdef and password=secret123"
+            prompt = "write python unit tests. My API key is sk-1234567890abcdef and password=secret123"
             event = {"ae_host_inventory": None}
 
             # Capture what gets sent to the LLM
-            original_call = tc.module.call_ollama_compatible
+            original_select = tc.module.OllamaSelector.select
             captured_prompts = []
 
-            def capture_call(endpoint, model, system, user, deadline, cfg,
-                             format_schema=None):
-                captured_prompts.append(user)
-                return original_call(endpoint, model, system, user, deadline,
-                                     cfg, format_schema=format_schema)
+            def capture_call(selector, intent, cards, tool_def, deadline):
+                captured_prompts.append(
+                    tc.module.selection_user_message(intent, cards))
+                return original_select(selector, intent, cards, tool_def, deadline)
 
-            with patch.object(tc.module, 'call_ollama_compatible',
-                              side_effect=capture_call):
+            with patch.object(tc.module.OllamaSelector, 'select',
+                              autospec=True, side_effect=capture_call):
                 result = tc.module.preflight_context(
                     "codex", prompt, event,
                     fallback=lambda a, p: "legacy context"
@@ -389,7 +396,7 @@ def test_fallback_on_timeout():
     try:
         # Create a slow fixture that exceeds deadline
         fixture = OllamaFixture([
-            OllamaFixture.selection("selected", items=[{"id": "skill:docx"}])
+            pick_from_candidates()
         ], delay=2.0)  # 2 second delay
 
         tc.write_model({
@@ -404,7 +411,7 @@ def test_fallback_on_timeout():
             deadline = tc.module.Deadline(0.5)  # 500ms deadline
 
             try:
-                tc.module.run_local_selection("test", config, deadline)
+                select_with_ollama(tc.module, SELECT_PROMPT, config, deadline)
                 assert False, "Should have raised PreflightError"
             except tc.module.PreflightError as e:
                 assert e.code == "timeout"
@@ -433,7 +440,7 @@ def test_fallback_on_invalid_json():
             deadline = tc.module.Deadline(5.0)
 
             try:
-                tc.module.run_local_selection("test", config, deadline)
+                select_with_ollama(tc.module, SELECT_PROMPT, config, deadline)
                 assert False, "Should have raised PreflightError"
             except tc.module.PreflightError as e:
                 assert e.code == "invalid_json"
@@ -462,12 +469,12 @@ def test_fallback_on_schema_validation_failure():
             deadline = tc.module.Deadline(5.0)
 
             try:
-                tc.module.run_local_selection("test", config, deadline)
+                select_with_ollama(tc.module, SELECT_PROMPT, config, deadline)
                 assert False, "Should have raised PreflightError"
             except tc.module.PreflightError as e:
-                assert e.code == "selection_invalid:id"
+                assert e.code == "selection_invalid:selected_without_ids"
 
-        return {"error_code": "selection_invalid:id"}
+        return {"error_code": "selection_invalid:selected_without_ids"}
     finally:
         fixture.stop()
         tc.cleanup()
@@ -493,12 +500,12 @@ def test_fallback_on_fictitious_ids():
             # The schema enum only offers ranked candidates, so a
             # fictitious id is rejected before any package is built.
             try:
-                tc.module.run_local_selection("test", config, deadline)
+                select_with_ollama(tc.module, SELECT_PROMPT, config, deadline)
                 assert False, "Should have raised PreflightError"
             except tc.module.PreflightError as e:
-                assert e.code == "selection_invalid:id"
+                assert e.code == "selection_invalid:id_not_in_candidates"
 
-        return {"error_code": "selection_invalid:id"}
+        return {"error_code": "selection_invalid:id_not_in_candidates"}
     finally:
         fixture.stop()
         tc.cleanup()
@@ -559,7 +566,7 @@ def test_deadline_enforcement():
     tc = PreflightTestCase()
     try:
         fixture = OllamaFixture([
-            OllamaFixture.selection("selected", items=[{"id": "skill:docx"}])
+            pick_from_candidates()
         ], delay=0.5)  # 500ms delay
 
         tc.write_model({
@@ -575,16 +582,13 @@ def test_deadline_enforcement():
             deadline = tc.module.Deadline(0.1)  # 100ms deadline
 
             try:
-                tc.module.run_local_selection("test", config, deadline)
+                select_with_ollama(tc.module, SELECT_PROMPT, config, deadline)
                 assert False, "Should have raised PreflightError"
             except tc.module.PreflightError as e:
                 assert e.code == "timeout"
 
-            # Test 2: Deadline expires during lookup round
-            fixture2 = OllamaFixture([
-                OllamaFixture.selection("lookup", queries=["test"]),
-                OllamaFixture.selection("selected", items=[{"id": "skill:docx"}])
-            ], delay=0.1)
+            # Test 2: a second slow response against a 150 ms budget
+            fixture2 = OllamaFixture([pick_from_candidates()], delay=0.5)
 
             tc.write_model({
                 "mode": 3,
@@ -597,7 +601,7 @@ def test_deadline_enforcement():
                               return_value=tc.module.ProvisionResult(True, "OK")):
                 deadline2 = tc.module.Deadline(0.15)  # 150ms deadline
                 try:
-                    tc.module.run_local_selection("test", config2, deadline2)
+                    select_with_ollama(tc.module, SELECT_PROMPT, config2, deadline2)
                     assert False, "Should have raised PreflightError"
                 except tc.module.PreflightError as e:
                     assert e.code == "timeout"
@@ -613,7 +617,7 @@ def test_no_api_key_sent_to_ollama():
     """Verify that no API key is sent to local Ollama endpoint."""
     tc = PreflightTestCase()
     try:
-        fixture = OllamaFixture([OllamaFixture.selection("abstain")])
+        fixture = OllamaFixture([pick_from_candidates("abstain")])
         tc.write_model({
             "mode": 3,
             "endpoint": fixture.endpoint,
@@ -638,7 +642,7 @@ def test_no_api_key_sent_to_ollama():
                 return original_post_json(url, headers, payload, timeout)
 
             with patch.object(tc.module, '_post_json', side_effect=capture_post_json):
-                tc.module.run_local_selection("test", config, deadline)
+                select_with_ollama(tc.module, SELECT_PROMPT, config, deadline)
 
             # Verify no Authorization header was sent
             assert len(captured_requests) > 0

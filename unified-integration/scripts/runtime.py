@@ -101,9 +101,11 @@ def prompt_context(agent: str, prompt: str, event: dict) -> str:
     Mode 0 (missing or invalid model.json) never imports the preflight
     module, never reads credentials and never opens a socket: the
     legacy discovery cards are rendered directly, byte-identical to
-    the pre-feature runtime (CONTRACT 8.5 parity gate). Modes 1 and 2
-    load the shared handler; every failure falls back to this render.
-    Mode 3 uses local Ollama for capability selection.
+    the pre-feature runtime (CONTRACT 8.5 parity gate). Modes 1, 2 and 3
+    load the shared handler and run one identical pipeline that differs only
+    in the selecting model (host model, custom endpoint, local Ollama); Mode 1
+    returns candidate cards plus the ae_select_capabilities directive. Every
+    failure falls back to the Mode 0 render.
     """
     try:
         from adaptive_preflight import (

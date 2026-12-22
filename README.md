@@ -600,8 +600,8 @@ how to discover skills, memory and compression on demand:
 
 - **Variable:** `AE_PREFLIGHT_DEADLINE_MS`
   - **Purpose:** Adaptive preflight phase deadline (overrides the mode
-    default; Mode 3 is capped at 7200)
-  - **Default:** unset (Mode 2: `6000`, Mode 3: `7200`)
+    default; bounded 0.1-8 s, Mode 3 0.1-15 s)
+  - **Default:** unset (Mode 1: `2000`, Mode 2: `6000`, Mode 3: `15000`)
 
 ### Runtime Hooks (merged into each agent's native config)
 
@@ -634,14 +634,18 @@ Hooks save with `memory_type="session_context"` — no corrupt entries.
 model before the main agent's first inference. Off by default; configured in
 the `preflight` section of the private `ui.api.json` with:
 
-- mode 0 (off; default discovery cards)
-- mode 1 (native - the host agent's own model picks from the same cards)
-- mode 2 (custom OpenAI- or Anthropic-compatible HTTPS endpoint)
-- mode 3 (local Ollama on loopback - provisions in the background)
+- mode 0 (off; the baseline discovery cards, unchanged)
+- mode 1 (native - the host agent's own model makes the selection call)
+- mode 2 (custom OpenAI- or Anthropic-compatible HTTPS endpoint makes the call)
+- mode 3 (local Ollama on loopback makes the call - provisions in the background)
 
-The selector returns typed registry IDs; AE validates identity and readiness
-locally and renders a bounded package (≤400 tokens) that replaces the candidate
-cards. Every failure path — timeout, invalid output, unavailable capability —
+Modes 1, 2 and 3 run one identical pipeline (same redacted intent, same
+8-candidate set, same `select_capabilities` function, same validator and
+package render); they differ only in which model makes the function call. The
+selector returns up to three ids from the candidate set; AE validates identity
+and readiness locally and renders a bounded package (≤400 tokens) that replaces
+the candidate cards (Mode 1 shows the cards plus a directive naming the MCP tool
+`ae_select_capabilities`). Every failure path — timeout, invalid output, unavailable capability —
 falls back to the default cards for that turn, and invalid Mode 2/3 settings
 fail closed to Mode 0. Check the live state with
 `python3 unified-integration/scripts/adaptive_preflight.py --status x y`. See

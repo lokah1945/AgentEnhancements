@@ -1,23 +1,21 @@
-"""Adaptive preflight (implemented modes 0/1) regression tests.
+"""Adaptive preflight regression tests.
 
-CONTRACT 8.5 still describes the superseded three-mode design; AE-003
-(commit 095fc19d) removed the host-native mode and renumbered custom to
-mode 1. See docs/ADAPTIVE_PREFLIGHT.md for the evidence-backed deviation.
+Mode 0 is the baseline cards loader; Modes 1, 2 and 3 run one identical
+pipeline and differ only in which model makes the select_capabilities call.
 
-Covers the architecture review 2026-11-19 implementation gates:
-- ui.api.json preflight contract: strict mode typing (0 or 1 only),
-  Mode 1 custom field validation, duplicate-field rejection,
-  reload-per-prompt, diagnosis-on-fallback.
+- ui.api.json preflight contract: strict mode typing, per-mode field
+  validation, duplicate-field rejection, reload-per-prompt, diagnosis.
 - Mode 0 parity: missing file, explicit 0 and every failure path render
   the legacy discovery cards byte-identically; memory effects run
   exactly once; zero egress.
-- Selection output contract: parse/validate every decision shape.
-- Exact-ID resolution: typed ids never bind to a same-named entry
-  (audit 12 alias probe), server-level MCP visibility, skill file
-  proof, fictitious-id rejection, required-vs-optional distinction.
-- Custom-mode end-to-end against a local TLS fixture: structured output
-  request, lookup round, compatibility re-issue, no-retry on HTTP
-  errors, deadline enforcement, refusal, invalid JSON.
+- Selection contract: one parser (decision enum, unique ids inside the
+  candidate set, bounded reason) shared by every mode.
+- Exact-ID resolution: typed ids never bind to a same-named entry,
+  server-level MCP visibility, skill file proof.
+- Mode 2 end-to-end against a local TLS fixture: forced function call,
+  compatibility re-issue, no-retry on HTTP errors, deadline, refusal.
+- Pipeline identity across modes, the Mode 1 host_selection round trip,
+  candidate-set persistence and expiry (test_pipeline_identity.py).
 - Live-model tests are opt-in (AE_PREFLIGHT_LIVE=1), mirroring the
   AE_MCP_NETWORK_TESTS pattern.
 """
@@ -163,8 +161,19 @@ class SelectorFixture:
 
     @staticmethod
     def selection(decision, **extra):
+        """Content-JSON compatibility response (endpoint ignored tools)."""
         return {"choices": [{"message": {"content": json.dumps(
             {"decision": decision, **extra})}}]}
+
+    @staticmethod
+    def tool_call(decision, ids=(), reason="fixture"):
+        """OpenAI-style forced function call response."""
+        return {"choices": [{"message": {"content": None, "tool_calls": [{
+            "id": "call_1", "type": "function", "function": {
+                "name": "select_capabilities",
+                "arguments": json.dumps({"decision": decision,
+                                         "ids": list(ids),
+                                         "reason": reason})}}]}}]}
 
 
 class PreflightTestCase(unittest.TestCase):
@@ -183,13 +192,18 @@ class PreflightTestCase(unittest.TestCase):
             "HOME": str(self.root / "home"),
             "XDG_CONFIG_HOME": str(self.root / "home" / ".config"),
         }
+        self._saved_env = {key: os.environ.get(key) for key in self.env}
         for key, value in self.env.items():
             os.environ[key] = value
         self.module = load_module("adaptive_preflight_test", SCRIPTS / "adaptive_preflight.py")
 
     def tearDown(self):
         for key in self.env:
-            os.environ.pop(key, None)
+            previous = getattr(self, '_saved_env', {}).get(key)
+            if previous is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = previous
 
     def _api_doc(self):
         if self.api_file.exists():
@@ -337,10 +351,12 @@ class ModelConfigTests(PreflightTestCase):
         base2 = ('{"mode": 3, "provider": "ollama", "endpoint": "http://127.0.0.1:11434", '
                  '"model": "functiongemma:270m", "device": "cpu", "context_length": %s, "max_output_tokens": %s}')
         for ctx, out, want in (("1024", "256", (1024, 256)),
-                               ('"invalid"', '"invalid"', (1024, 32)),
-                               ("1", "1", (256, 32)),
+                               ('"invalid"', '"invalid"', (1024, 128)),
+                               # legacy 24/32 values are lifted: a tool call
+                               # needs more than 24 output tokens
+                               ("1", "24", (256, 128)),
                                ("999999", "999999", (32768, 8192)),
-                               ("true", "false", (1024, 32))):
+                               ("true", "false", (1024, 128))):
             self._check(base2 % (ctx, out), 3)
             config = self.module.load_model_config()
             self.assertEqual((config.context_length, config.max_output_tokens), want)
@@ -355,7 +371,8 @@ class ModelConfigTests(PreflightTestCase):
 
         # Model and endpoint default when omitted; a non-string model fails.
         self._check('{"mode": 3, "endpoint": "http://127.0.0.1:11434"}', 3)
-        self.assertEqual(self.module.load_model_config().model, "functiongemma:270m")
+        self.assertEqual(self.module.load_model_config().model,
+                         self.module.MODE3_DEFAULT_MODEL)
         self._check('{"mode": 3, "model": "custom:1b"}', 3)
         self.assertEqual(self.module.load_model_config().endpoint, "http://127.0.0.1:11434")
         self._check('{"mode": 3, "endpoint": "http://127.0.0.1:11434", "model": 123}',
@@ -389,53 +406,64 @@ class ModelConfigTests(PreflightTestCase):
 
 
 class SelectionContractTests(PreflightTestCase):
+    IDS = ["skill:docx", "skill:pdf", "mcp:ffmpeg-mcp", "skill:other"]
+
     def parse(self, payload):
-        return self.module.parse_selection(payload)
+        return self.module.parse_selection(payload, self.IDS)
 
     def test_valid_shapes(self):
-        selection = self.parse({"decision": "selected", "items": [
-            {"id": "skill:docx", "required": True, "reason": "doc work"},
-            {"id": "mcp:ffmpeg-mcp"},  # required defaults to True
-        ]})
+        selection = self.parse({"decision": "selected",
+                                "ids": ["skill:docx", "mcp:ffmpeg-mcp"],
+                                "reason": "doc work"})
         self.assertEqual([i.id for i in selection.items],
                          ["skill:docx", "mcp:ffmpeg-mcp"])
-        self.assertTrue(selection.items[1].required)
-
+        self.assertTrue(all(i.required for i in selection.items))
         self.assertEqual(self.parse({"decision": "abstain"}).decision, "abstain")
-        lookup = self.parse({"decision": "lookup",
-                             "queries": ["postgres indexing", "video probe"]})
-        self.assertEqual(lookup.queries, ["postgres indexing", "video probe"])
-        self.assertEqual(self.parse({"decision": "unresolved",
-                                     "reason": "no eq capability"}).reason,
-                         "no eq capability")
+        self.assertEqual(self.parse({"decision": "abstain", "ids": []}).items, [])
 
     def test_invalid_shapes_rejected(self):
         bad_payloads = [
-            None,
-            [],
-            "selected",
-            {},
+            None, [], "selected", {},
             {"decision": "bogus"},
-            {"decision": "selected", "items": []},
-            {"decision": "selected", "items": [{"id": ""}]},
-            {"decision": "selected", "items": [{"id": 42}]},
-            {"decision": "selected", "items": [{"id": "x", "required": "yes"}]},
-            {"decision": "selected", "items": [
-                {"id": f"skill:s{i}"} for i in range(13)]},
-            {"decision": "lookup", "queries": []},
-            {"decision": "lookup", "queries": [""]},
-            {"decision": "lookup", "queries": [42]},
-            {"decision": "lookup", "queries": [f"q{i}" for i in range(5)]},
+            {"decision": "lookup", "queries": ["x"]},
+            {"decision": "unresolved"},
+            {"decision": "selected"},
+            {"decision": "selected", "ids": []},
+            {"decision": "selected", "ids": "skill:docx"},
+            {"decision": "selected", "ids": [""]},
+            {"decision": "selected", "ids": [42]},
+            {"decision": "selected", "ids": ["skill:not-in-c"]},
+            {"decision": "selected", "ids": ["skill:docx", "skill:docx"]},
+            {"decision": "selected", "ids": ["skill:docx", "skill:pdf",
+                                             "mcp:ffmpeg-mcp", "skill:other"]},
+            {"decision": "abstain", "ids": ["skill:docx"]},
+            {"decision": "abstain", "reason": "x" * 121},
+            {"decision": "abstain", "reason": 7},
+            {"decision": "abstain", "extra": "field"},
+            {"decision": "selected", "items": [{"id": "skill:docx"}]},
         ]
         for payload in bad_payloads:
             with self.subTest(payload=payload):
                 with self.assertRaises(self.module.PreflightError):
                     self.parse(payload)
 
-    def test_unknown_extra_fields_are_tolerated(self):
-        selection = self.parse({"decision": "abstain", "extra": "ignored",
-                                "temperature": 0.7})
-        self.assertEqual(selection.decision, "abstain")
+    def test_id_outside_candidate_set_has_its_own_code(self):
+        with self.assertRaises(self.module.PreflightError) as caught:
+            self.parse({"decision": "selected", "ids": ["skill:nope"]})
+        self.assertEqual(caught.exception.code,
+                         "selection_invalid:id_not_in_candidates")
+
+    def test_schema_is_flat_and_bound_to_the_candidate_ids(self):
+        tool = self.module.selection_tool_definition(self.IDS)
+        self.assertEqual(tool["name"], "select_capabilities")
+        props = tool["parameters"]["properties"]
+        self.assertEqual(set(props), {"decision", "ids", "reason"})
+        self.assertEqual(props["decision"]["enum"], ["selected", "abstain"])
+        self.assertEqual(props["ids"]["items"]["enum"], self.IDS)
+        self.assertEqual(props["ids"]["maxItems"], self.module.MAX_SELECTED)
+        self.assertTrue(props["ids"]["uniqueItems"])
+        self.assertEqual(props["reason"]["maxLength"], 120)
+        self.assertEqual(tool["parameters"]["required"], ["decision"])
 
 
 # ---------------------------------------------------------------------------
@@ -525,8 +553,9 @@ class ExactIdResolutionTests(PreflightTestCase):
 
 class PackageResolutionTests(PreflightTestCase):
     def select(self, items):
-        return self.module.parse_selection({"decision": "selected",
-                                            "items": items})
+        return self.module.Selection("selected", [
+            self.module.SelectionItem(id=i["id"], required=i.get("required", True))
+            for i in items])
 
     def test_host_tool_matching_does_not_import_the_gateway_transport(self):
         observed = {"name": "embeddings_embed", "namespace": "agent-enhancements"}
@@ -898,10 +927,8 @@ class Mode2EndToEndTests(PreflightTestCase):
         return self.runtime_event(self.event, env=merged)
 
     def test_selected_package_replaces_the_candidate_cards(self):
-        fixture = self.start([SelectorFixture.selection("selected", items=[
-            {"id": "skill:postgresql-optimization", "reason": "planner"},
-            {"id": "plugin:openmontage", "required": False},
-        ])])
+        fixture = self.start([SelectorFixture.tool_call("selected", [
+            "skill:postgresql-optimization", "skill:postgresql"], "planner")])
         rc, out, err = self.run_event()
         self.assertEqual(rc, 0, err)
         self.assertEqual(err, "")
@@ -909,47 +936,58 @@ class Mode2EndToEndTests(PreflightTestCase):
         self.assertNotIn("skill candidates", context)
         self.assertIn("preflight: selected capability package", context)
         self.assertIn("skill:postgresql-optimization", context)
-        self.assertIn("(optional)", context)
         self.assertEqual(len(fixture.requests), 1)
         request = fixture.requests[0]
         self.assertEqual(request["path"], "/v1/chat/completions")
         self.assertEqual(request["headers"]["authorization"],
                          "Bearer fixture-key")
-        self.assertEqual(request["payload"]["model"], "fixture/selector")
-        self.assertEqual(request["payload"]["response_format"]["type"],
-                         "json_schema")
-        self.assertTrue(
-            request["payload"]["response_format"]["json_schema"]["strict"])
+        payload = request["payload"]
+        self.assertEqual(payload["model"], "fixture/selector")
+        self.assertNotIn("response_format", payload)
+        tool = payload["tools"][0]
+        self.assertEqual(tool["type"], "function")
+        self.assertEqual(tool["function"]["name"], "select_capabilities")
+        self.assertEqual(payload["tool_choice"], {
+            "type": "function", "function": {"name": "select_capabilities"}})
+        enum = tool["function"]["parameters"]["properties"]["ids"]["items"]["enum"]
+        self.assertEqual(len(enum), self.module.CANDIDATE_LIMIT)
+        self.assertIn("skill:postgresql-optimization", enum)
+        user = payload["messages"][1]["content"]
+        for candidate in enum:
+            self.assertIn(candidate, user)
 
-    def test_lookup_round_uses_local_catalog_then_selects(self):
-        fixture = self.start([
-            SelectorFixture.selection("lookup", queries=[
-                "PostgreSQL EXPLAIN ANALYZE optimize query indexing"]),
-            SelectorFixture.selection("selected", items=[
-                {"id": "skill:postgresql-optimization"}]),
-        ])
+    def test_content_json_is_accepted_only_when_it_validates(self):
+        # An endpoint that ignores tools may answer with JSON in the content.
+        fixture = self.start([SelectorFixture.selection(
+            "selected", ids=["skill:postgresql-optimization"])])
         rc, out, err = self.run_event()
         self.assertEqual(rc, 0, err)
         self.assertIn("skill:postgresql-optimization", self.context_of(out))
-        self.assertEqual(len(fixture.requests), 2)
-        # Round two carries the local lookup results, not a repeated ask.
-        second_user = fixture.requests[1]["payload"]["messages"][1]["content"]
-        self.assertIn("skill:postgresql-optimization", second_user)
+        # The same content with an id outside C or an unknown field is refused.
+        for bad in (SelectorFixture.selection("selected", ids=["skill:docx"]),
+                    SelectorFixture.selection("selected", items=[
+                        {"id": "skill:postgresql-optimization"}]),
+                    SelectorFixture.selection("lookup", queries=["x"])):
+            self.fixture.stop()
+            self.start([bad])
+            rc, out, err = self.run_event()
+            self.assertEqual(self.context_of(out), self.legacy)
+            self.assertIn("-> 0 fallback", err)
 
     def test_abstain_renders_no_context(self):
-        fixture = self.start([SelectorFixture.selection("abstain")])
+        fixture = self.start([SelectorFixture.tool_call("abstain")])
         rc, out, err = self.run_event()
         self.assertEqual(rc, 0, err)
         self.assertEqual(out.strip(), "")
         self.assertEqual(err, "")
         self.assertEqual(len(fixture.requests), 1)
 
-    def test_unresolved_falls_back_with_diagnosis(self):
-        self.start([SelectorFixture.selection("unresolved")])
+    def test_id_outside_the_candidate_set_falls_back_with_diagnosis(self):
+        self.start([SelectorFixture.tool_call("selected", ["skill:docx"])])
         rc, out, err = self.run_event()
         self.assertEqual(rc, 0)
         self.assertEqual(self.context_of(out), self.legacy)
-        self.assertIn("selection_unresolved", err)
+        self.assertIn("id_not_in_candidates", err)
 
     def test_invalid_json_falls_back_without_retry(self):
         fixture = self.start([{"choices": [{"message": {
@@ -976,24 +1014,22 @@ class Mode2EndToEndTests(PreflightTestCase):
                 self.assertEqual(len(fixture.requests), 1,
                                  "SDK-style auto-retry is forbidden")
 
-    def test_response_format_compatibility_reissue(self):
+    def test_tool_choice_compatibility_reissue(self):
         fixture = self.start([
-            (400, {"error": {"message": "response_format not supported"}}),
-            SelectorFixture.selection("selected", items=[
-                {"id": "skill:postgresql-optimization"}]),
+            (400, {"error": {"message": "tool_choice not supported"}}),
+            SelectorFixture.tool_call("selected", ["skill:postgresql-optimization"]),
         ])
         rc, out, err = self.run_event()
         self.assertEqual(rc, 0, err)
         self.assertIn("skill:postgresql-optimization", self.context_of(out))
         self.assertEqual(len(fixture.requests), 2)
-        self.assertIn("response_format", fixture.requests[0]["payload"])
-        self.assertNotIn("response_format", fixture.requests[1]["payload"])
-        self.assertIn("Output JSON only",
-                      fixture.requests[1]["payload"]["messages"][0]["content"])
+        self.assertIn("tool_choice", fixture.requests[0]["payload"])
+        self.assertNotIn("tool_choice", fixture.requests[1]["payload"])
+        self.assertIn("tools", fixture.requests[1]["payload"])
 
     def test_deadline_enforced_and_fallback_is_fast(self):
-        self.start([SelectorFixture.selection("selected", items=[
-            {"id": "skill:docx"}])], delay=5.0)
+        self.start([SelectorFixture.tool_call("selected", [
+            "skill:postgresql-optimization"])], delay=5.0)
         started = time.monotonic()
         rc, out, err = self.run_event(env={"AE_PREFLIGHT_DEADLINE_MS": "400"})
         elapsed = time.monotonic() - started
@@ -1039,7 +1075,7 @@ class Mode2EndToEndTests(PreflightTestCase):
         self.assertLess(elapsed, 1.5)
 
     def test_missing_key_falls_back_before_any_request(self):
-        fixture = self.start([SelectorFixture.selection("abstain")])
+        fixture = self.start([SelectorFixture.tool_call("abstain")])
         self.set_keys("PREFLIGHT_API_KEY", ["", "   "])
         rc, out, err = self.run_event(
             env={"AGENT_ENHANCEMENTS_PREFLIGHT_API_KEY": "ambient-env-is-ignored"})
@@ -1047,30 +1083,19 @@ class Mode2EndToEndTests(PreflightTestCase):
         self.assertIn("api_key_unavailable", err)
         self.assertEqual(fixture.requests, [])
 
-    def test_required_unavailable_capability_falls_back(self):
-        self.start([SelectorFixture.selection("selected", items=[
-            {"id": "mcp:serper-mcp", "reason": "web search"}])])
-        rc, out, err = self.run_event()
-        self.assertEqual(self.context_of(out), self.legacy)
-        self.assertIn("required_capability_unavailable", err)
+    WEB_PROMPT = "web search the news and probe video ffmpeg"
 
-    def test_optional_unavailable_capability_is_dropped(self):
-        self.start([SelectorFixture.selection("selected", items=[
-            {"id": "skill:postgresql-optimization"},
-            {"id": "mcp:serper-mcp", "required": False},
-        ])])
+    def test_undeliverable_ids_are_not_candidates_so_the_selector_cannot_pick_them(self):
+        self.event["prompt"] = self.WEB_PROMPT
+        fixture = self.start([SelectorFixture.tool_call("selected", ["mcp:search-mcp"])])
         rc, out, err = self.run_event()
-        self.assertEqual(rc, 0, err)
-        context = self.context_of(out)
-        self.assertIn("skill:postgresql-optimization", context)
-        self.assertNotIn("serper-mcp", context)
-
-    def test_fictitious_required_id_falls_back(self):
-        self.start([SelectorFixture.selection("selected", items=[
-            {"id": "skill:not-in-the-catalog"}])])
-        rc, out, err = self.run_event()
-        self.assertEqual(self.context_of(out), self.legacy)
-        self.assertIn("required_capability_unavailable", err)
+        self.assertEqual(self.context_of(out),
+                         self.runtime.skill_context("codex", self.WEB_PROMPT))
+        self.assertIn("id_not_in_candidates", err)
+        enum = fixture.requests[0]["payload"]["tools"][0]["function"][
+            "parameters"]["properties"]["ids"]["items"]["enum"]
+        self.assertEqual(len(enum), 8)
+        self.assertFalse([i for i in enum if i.startswith(("mcp:", "plugin:"))])
 
     def test_memory_still_saved_exactly_once_on_mode2_fallback(self):
         self.start([(500, {"error": "boom"})])
@@ -1081,8 +1106,8 @@ class Mode2EndToEndTests(PreflightTestCase):
         self.assertEqual(len(rows), 1)
 
     def test_opencode_text_bridge_receives_the_package(self):
-        self.start([SelectorFixture.selection("selected", items=[
-            {"id": "skill:postgresql-optimization"}])])
+        self.start([SelectorFixture.tool_call("selected", [
+            "skill:postgresql-optimization"])])
         merged = dict(self.env)
         merged["SSL_CERT_FILE"] = str(self.fixture.ca)
         proc = subprocess.run(
@@ -1098,10 +1123,11 @@ class Mode2EndToEndTests(PreflightTestCase):
 class AnthropicProtocolTests(PreflightTestCase):
     def test_anthropic_messages_shape(self):
         fixture = SelectorFixture([{
-            "content": [{"type": "text", "text": json.dumps({
-                "decision": "selected",
-                "items": [{"id": "skill:docx"}]})}],
-            "stop_reason": "end_turn",
+            "content": [{"type": "tool_use", "id": "toolu_1",
+                         "name": "select_capabilities",
+                         "input": {"decision": "selected",
+                                   "ids": ["skill:docx"], "reason": "docx"}}],
+            "stop_reason": "tool_use",
         }])
         self.addCleanup(fixture.stop)
         self.write_model({"mode": 2,
@@ -1130,7 +1156,11 @@ class AnthropicProtocolTests(PreflightTestCase):
                          "2023-06-01")
         payload = request["payload"]
         self.assertEqual(payload["model"], "fixture/claude")
-        self.assertIn("Output JSON only", payload["system"])
+        self.assertEqual(payload["tool_choice"],
+                         {"type": "tool", "name": "select_capabilities"})
+        tool = payload["tools"][0]
+        self.assertEqual(tool["name"], "select_capabilities")
+        self.assertIn("skill:docx", tool["input_schema"]["properties"]["ids"]["items"]["enum"])
         self.assertEqual(payload["messages"][0]["role"], "user")
 
     def test_redirect_is_refused(self):
@@ -1145,7 +1175,7 @@ class AnthropicProtocolTests(PreflightTestCase):
         event = {
             "hook_event_name": "UserPromptSubmit",
             "session_id": "redirect-session",
-            "cwd": str(REPO_DIR), "prompt": "probe",
+            "cwd": str(REPO_DIR), "prompt": PROMPT,
         }
         rc, out, err = run(
             [sys.executable, str(RUNTIME), "codex"],
@@ -1198,7 +1228,7 @@ class CredentialResolverTests(PreflightTestCase):
         document["connections"] = {"PREFLIGHT_API_KEY": "fixture-connection"}
         self.api_file.write_text(json.dumps(document))
 
-        with patch.object(self.module, "call_model") as model:
+        with patch.object(self.module.OpenAICompatibleSelector, "select") as model:
             result = self.module.preflight_context("codex", PROMPT, {}, lambda *_: "legacy")
         model.assert_not_called()
         self.assertEqual(result.context, "legacy")
@@ -1219,16 +1249,17 @@ class CredentialResolverTests(PreflightTestCase):
                    "api_keys": {"PREFLIGHT_API_KEY": ["second-fixture-key"]}}
         snapshots = [(original, None), (changed, None), (changed, None)]
         with patch.object(api, "read_config", side_effect=snapshots), \
-             patch.object(self.module, "call_model", return_value={"decision": "abstain"}) as model:
+             patch.object(self.module.OpenAICompatibleSelector, "select", autospec=True,
+                          return_value={"decision": "abstain"}) as model:
             result = self.module.preflight_context(
                 "codex", f"{PROMPT} secret-to-mask", {}, lambda *_: "legacy",
             )
 
         self.assertEqual(result.effective_mode, 2)
-        config, _, user_text, _, api_key = model.call_args.args
-        self.assertEqual(config.endpoint, section["endpoint"])
-        self.assertEqual(api_key, "first-fixture-key")
-        self.assertNotIn("secret-to-mask", user_text)
+        selector, intent, _cards, _tool, _deadline = model.call_args.args
+        self.assertEqual(selector.endpoint, section["endpoint"])
+        self.assertEqual(selector.api_key, "first-fixture-key")
+        self.assertNotIn("secret-to-mask", intent)
 
     def test_status_reports_mode2_custom_requires_key(self):
         # Mode 2 is custom endpoint - requires API key
@@ -1268,16 +1299,19 @@ class LiveModelTests(unittest.TestCase):
         config = module.load_model_config()
         self.assertEqual(config.mode, 2,
                          "live check needs ui.api.json preflight mode 2")
-        deadline = module.Deadline(8.0)
-        selection = module.run_custom_selection(
-            PROMPT, config, deadline,
-            module.resolve_api_key(config))
+        selector, _secret = module._make_selector(config, module._read_model_snapshot()[1])
+        intent = module.prepare_intent(PROMPT, None)
+        cards = module.retrieve_candidates(intent, "codex")
+        ids = [card["id"] for card in cards]
+        arguments = selector.select(intent, cards,
+                                    module.selection_tool_definition(ids),
+                                    module.Deadline(8.0))
+        selection = module.parse_selection(arguments, ids)
         self.assertIn(selection.decision, ("selected", "abstain"))
         if selection.decision == "selected":
             items, unmet = module.build_package(selection)
             self.assertEqual(unmet, [])
             self.assertTrue(items)
-
 
 if __name__ == "__main__":
     unittest.main()

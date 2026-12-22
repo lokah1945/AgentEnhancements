@@ -36,11 +36,11 @@ def test_minimal_config():
     config = ap.load_model_config({"preflight": {"mode": 3}})
     assert config.mode == 3, f"Expected mode 3, got {config.mode}"
     assert config.endpoint == "http://127.0.0.1:11434", f"Expected default endpoint, got {config.endpoint}"
-    assert config.model == "functiongemma:270m", f"Expected default model, got {config.model}"
+    assert config.model == ap.MODE3_DEFAULT_MODEL, f"Expected default model, got {config.model}"
     assert config.provider == "ollama", f"Expected default provider, got {config.provider}"
     assert config.device == "cpu", f"Expected default device, got {config.device}"
     assert config.context_length == 1024, f"Expected default context_length, got {config.context_length}"
-    assert config.max_output_tokens == 32, f"Expected default max_output_tokens, got {config.max_output_tokens}"
+    assert config.max_output_tokens == ap.MODE3_DEFAULT_OUTPUT_TOKENS, f"Expected default max_output_tokens, got {config.max_output_tokens}"
     assert config.diagnosis == "", f"Expected no diagnosis, got {config.diagnosis}"
     return {
         "mode": config.mode,
@@ -134,11 +134,11 @@ def test_apply_defaults_method():
     result = base.apply_defaults()
     assert result.mode == 3
     assert result.endpoint == "http://127.0.0.1:11434"
-    assert result.model == "functiongemma:270m"
+    assert result.model == ap.MODE3_DEFAULT_MODEL
     assert result.provider == "ollama"
     assert result.device == "cpu"
     assert result.context_length == 1024
-    assert result.max_output_tokens == 32
+    assert result.max_output_tokens == ap.MODE3_DEFAULT_OUTPUT_TOKENS
 
     # Test with partial config
     base = ap.ModelConfig(mode=3, endpoint="http://custom:11434", model="custom-model")
@@ -148,15 +148,15 @@ def test_apply_defaults_method():
     assert result.provider == "ollama"
     assert result.device == "cpu"
     assert result.context_length == 1024
-    assert result.max_output_tokens == 32
+    assert result.max_output_tokens == ap.MODE3_DEFAULT_OUTPUT_TOKENS
 
     return {
         "default_endpoint": "http://127.0.0.1:11434",
-        "default_model": "functiongemma:270m",
+        "default_model": ap.MODE3_DEFAULT_MODEL,
         "default_provider": "ollama",
         "default_device": "cpu",
         "default_context_length": 1024,
-        "default_max_output_tokens": 32
+        "default_max_output_tokens": ap.MODE3_DEFAULT_OUTPUT_TOKENS
     }
 
 
@@ -175,7 +175,7 @@ def test_partial_config_fields():
     assert config.provider == "ollama"  # default
     assert config.device == "cpu"  # default
     assert config.context_length == 2048  # provided
-    assert config.max_output_tokens == 32  # default
+    assert config.max_output_tokens == ap.MODE3_DEFAULT_OUTPUT_TOKENS  # default
     assert config.diagnosis == ""
     return {
         "endpoint": config.endpoint,
@@ -291,7 +291,7 @@ def test_mode_3_type_coercion():
     })
     assert config.mode == 3
     assert config.context_length == 1024  # Default used (strict type check)
-    assert config.max_output_tokens == 32  # Default used (strict type check)
+    assert config.max_output_tokens == ap.MODE3_DEFAULT_OUTPUT_TOKENS  # Default used (strict type check)
     return {"context_length": config.context_length, "max_output_tokens": config.max_output_tokens}
 
 
@@ -364,7 +364,7 @@ def test_model_config_dataclass_defaults():
     assert config.provider == "ollama"
     assert config.device == "cpu"
     assert config.context_length == 1024
-    assert config.max_output_tokens == 32
+    assert config.max_output_tokens == ap.MODE3_DEFAULT_OUTPUT_TOKENS
     assert config.diagnosis == ""
     return {
         "mode": config.mode,

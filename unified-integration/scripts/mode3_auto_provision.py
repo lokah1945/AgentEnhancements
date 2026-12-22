@@ -780,7 +780,7 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="Mode 3 Auto Provisioning CLI")
     parser.add_argument("--endpoint", default="http://127.0.0.1:11434")
-    parser.add_argument("--model", default="functiongemma:270m")
+    parser.add_argument("--model", default="qwen3:0.6b")
     parser.add_argument("--auto-install", action="store_true")
     parser.add_argument("--check-only", action="store_true")
     parser.add_argument("--monitor", action="store_true")

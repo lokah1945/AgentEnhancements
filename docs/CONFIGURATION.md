@@ -138,19 +138,20 @@ the `preflight` section of the same private `ui.api.json`:
 "preflight_mode2": {"sdk": "openai", "endpoint": "https://openrouter.ai/api/v1",
                     "model": "openai/gpt-4o-mini", "api_key_ref": "PREFLIGHT_API_KEY"},
 "preflight_mode3": {"provider": "ollama", "endpoint": "http://127.0.0.1:11434",
-                    "model": "functiongemma:270m", "device": "cpu",
-                    "context_length": 1024, "max_output_tokens": 32,
+                    "model": "qwen3:0.6b", "device": "cpu",
+                    "context_length": 2048, "max_output_tokens": 128,
                     "max_deadline_ms": 30000, "keep_alive": -1,
-                    "idle_threshold": 15}
+                    "think": false, "idle_threshold": 15}
 ```
 
 `0` (or a missing section) keeps the default discovery cards. `1` renders
-the same cards and lets the host agent's own model choose; no endpoint or
-key is needed. `2` uses a custom
+the candidate cards plus a directive and lets the host agent's own model make
+the selection call (MCP tool `ae_select_capabilities`); no endpoint or key is
+needed. Modes 1-3 share one pipeline and differ only in the selecting model. `2` uses a custom
 HTTPS endpoint with `endpoint` (HTTPS base URL), `sdk` (`openai` or
 `anthropic`), `model`, and the key held in `api_keys[api_key_ref]` of this
 file. `3` uses a local Ollama instance (`endpoint` default
-`http://127.0.0.1:11434`, `model` default `functiongemma:270m`, `device`
+`http://127.0.0.1:11434`, `model` default `qwen3:0.6b`, `device`
 `cpu|gpu|auto`, `context_length`, `max_output_tokens`,
 `max_deadline_ms`, `keep_alive`, `idle_threshold`); no API key required.
 Mode 2 and Mode 3 settings are validated when loaded and fail closed: an
@@ -256,8 +257,8 @@ directory to be inside the checkout). XDG data settings do not move it.
 
 - **Variable:** `AE_PREFLIGHT_DEADLINE_MS`
   - **Purpose:** Adaptive preflight total phase deadline (overrides the
-    mode default; Mode 3 is capped at 7200)
-  - **Default:** unset (Mode 2: `6000`, Mode 3: `7200`)
+    mode default; bounded 0.1-8 s, Mode 3 0.1-15 s)
+  - **Default:** unset (Mode 1: `2000`, Mode 2: `6000`, Mode 3: `15000`)
 
 All shipped scripts resolve their installation root from their own file
 location first and let the environment override it - nothing requires the

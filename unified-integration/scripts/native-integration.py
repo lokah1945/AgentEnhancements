@@ -40,6 +40,10 @@ EVENTS = (
 )
 
 
+#: Host hook timeout (seconds) shared by every host adapter; see
+#: adaptive_preflight.MODE3_HOOK_DEADLINE_SECONDS.
+HOOK_TIMEOUT_SECONDS = 20
+
 def runtime_python() -> str:
     """Keep venv command paths stable across python/python3 entry points."""
     from project_paths import runtime_root
@@ -82,7 +86,10 @@ def merge_hooks(doc: dict, agent: str, install: bool = True) -> None:
                 variables[name] = os.environ[name]
         command = shlex.join(['env', *[key+'='+value for key, value in variables.items()],
                               runtime_python(), str(UI / "scripts/runtime.py"), agent])
-        handler = {"type": "command", "command": command, "timeout": 10}
+        # Must exceed the longest preflight budget (Mode 3: readiness + 15 s
+        # selection deadline) or the host kills the hook and the agent gets no
+        # context at all instead of the Mode 0 fallback.
+        handler = {"type": "command", "command": command, "timeout": HOOK_TIMEOUT_SECONDS}
     for event, groups in list(hooks.items()):
         retained = []
         placed = False

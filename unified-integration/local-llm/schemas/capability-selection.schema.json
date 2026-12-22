@@ -1,55 +1,30 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "capability-selection.schema.json",
-  "title": "Capability Selection Schema",
+  "title": "select_capabilities arguments",
+  "description": "Arguments of the one selection function shared by preflight Modes 1, 2 and 3. At run time the ids enum is bound to the candidate set C (8 ids); in Mode 1 the MCP tool ae_select_capabilities adds a required candidate_set string.",
   "type": "object",
   "properties": {
     "decision": {
       "type": "string",
-      "enum": ["selected", "abstain", "lookup", "unresolved"],
-      "description": "Selection decision"
+      "enum": ["selected", "abstain"],
+      "description": "selected, or abstain when no candidate is needed"
     },
-    "items": {
+    "ids": {
       "type": "array",
-      "maxItems": 12,
-      "items": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "pattern": "^(skill|plugin|mcp|capability|tool):[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)?$",
-            "description": "Typed registry ID"
-          },
-          "required": {
-            "type": "boolean",
-            "default": true,
-            "description": "Whether this capability is required"
-          },
-          "reason": {
-            "type": "string",
-            "maxLength": 120,
-            "description": "Short reason for selection"
-          }
-        },
-        "required": ["id"],
-        "additionalProperties": false
-      }
-    },
-    "queries": {
-      "type": "array",
-      "maxItems": 4,
+      "maxItems": 3,
+      "uniqueItems": true,
       "items": {
         "type": "string",
-        "minLength": 1,
-        "maxLength": 200
+        "pattern": "^(skill|plugin|mcp|capability):[a-zA-Z0-9_.-]+$",
+        "description": "Typed registry id from the candidate set"
       },
-      "description": "Focused catalog queries for lookup round"
+      "description": "Candidate ids to deliver, empty when abstaining"
     },
     "reason": {
       "type": "string",
-      "maxLength": 200,
-      "description": "Brief explanation of the decision"
+      "maxLength": 120,
+      "description": "Short justification"
     }
   },
   "required": ["decision"],
@@ -57,15 +32,11 @@
   "allOf": [
     {
       "if": {"properties": {"decision": {"const": "selected"}}},
-      "then": {"required": ["items"], "properties": {"items": {"minItems": 1}}}
+      "then": {"required": ["ids"], "properties": {"ids": {"minItems": 1}}}
     },
     {
-      "if": {"properties": {"decision": {"const": "lookup"}}},
-      "then": {"required": ["queries"], "properties": {"queries": {"minItems": 1}}}
-    },
-    {
-      "if": {"properties": {"decision": {"const": "unresolved"}}},
-      "then": {"required": ["reason"]}
+      "if": {"properties": {"decision": {"const": "abstain"}}},
+      "then": {"properties": {"ids": {"maxItems": 0}}}
     }
   ]
 }

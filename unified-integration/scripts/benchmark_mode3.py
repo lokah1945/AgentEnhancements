@@ -228,6 +228,22 @@ def benchmark_parse_json_payload():
     return run_benchmark("parse_json_payload", parse_all, 10000, 100)
 
 
+def benchmark_parse_selection():
+    """Benchmark the one selection validator shared by Modes 1-3."""
+    ids = [f"skill:test{i}" for i in range(adaptive_preflight.CANDIDATE_LIMIT)]
+    payloads = [
+        {"decision": "selected", "ids": ids[:1], "reason": "test"},
+        {"decision": "selected", "ids": ids[:3], "reason": "x" * 120},
+        {"decision": "abstain", "ids": [], "reason": "ordinary tools"},
+    ]
+
+    def parse_all():
+        for payload in payloads:
+            adaptive_preflight.parse_selection(payload, ids)
+
+    return run_benchmark("parse_selection", parse_all, 10000, 100)
+
+
 # =============================================================================
 # Benchmark 4: _valid_ollama_endpoint
 # =============================================================================
@@ -342,21 +358,16 @@ def benchmark_render_package():
 
 
 # =============================================================================
-# Benchmark 8: Full preflight_context with mocked call_model
+# Benchmark 8: Full preflight_context with a stubbed selector backend
 # =============================================================================
 
 def benchmark_preflight_context():
     """Benchmark full preflight_context with the Mode 3 seams mocked."""
-    # Mock the call_model to return a valid selection without network calls
-    mock_selection = adaptive_preflight.Selection(
-        decision="selected",
-        items=[
-            adaptive_preflight.SelectionItem(id="skill:test-skill-1", required=True, reason="test"),
-            adaptive_preflight.SelectionItem(id="skill:test-skill-2", required=True, reason="test"),
-        ],
-        queries=[],
-        reason="test selection"
-    )
+    # The OllamaSelector backend is replaced by a stub that picks the first
+    # candidate of the shared tool definition: no network, same pipeline.
+    def stub_select(self, intent, candidates, tool_def, deadline):
+        return {"decision": "selected", "ids": [candidates[0]["id"]],
+                "reason": "benchmark"}
 
     def fallback(agent, prompt):
         return "fallback context"
@@ -390,8 +401,7 @@ def benchmark_preflight_context():
         with patch.dict(os.environ, env), \
                 patch('adaptive_preflight._mode3_readiness',
                       return_value=adaptive_preflight.ProvisionResult(True, "OK")), \
-                patch('adaptive_preflight.run_local_selection',
-                      return_value=mock_selection), \
+                patch.object(adaptive_preflight.OllamaSelector, 'select', stub_select), \
                 patch('adaptive_preflight._ensure_lifecycle_worker'), \
                 patch('adaptive_preflight._notify_lifecycle_mode_change'), \
                 patch('adaptive_preflight._touch_lifecycle_used'):
@@ -512,6 +522,7 @@ def run_all_benchmarks() -> List[BenchmarkResult]:
         ("load_model_config", benchmark_load_model_config),
         ("Deadline creation + remaining()", benchmark_deadline),
         ("parse_json_payload", benchmark_parse_json_payload),
+        ("parse_selection", benchmark_parse_selection),
         ("_valid_ollama_endpoint", benchmark_valid_ollama_endpoint),
         ("registry_revision", benchmark_registry_revision),
         ("build_package", benchmark_build_package),

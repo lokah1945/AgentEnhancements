@@ -231,15 +231,17 @@ class LoopbackProxyTests(unittest.TestCase):
 
 
 class SelectionDedupTests(unittest.TestCase):
-    def test_duplicate_ids_collapse_and_required_is_or_ed(self):
+    def test_duplicate_ids_are_rejected_not_collapsed(self):
         module = load_module("adaptive_preflight_dedup", SCRIPTS / "adaptive_preflight.py")
-        selection = module.parse_selection({
-            "decision": "selected",
-            "items": [{"id": "skill:a", "required": False},
-                      {"id": "capability:memory"},
-                      {"id": " skill:a ", "required": True}]})
-        self.assertEqual([i.id for i in selection.items], ["skill:a", "capability:memory"])
-        self.assertTrue(selection.items[0].required)
+        ids = ["skill:a", "capability:memory"]
+        with self.assertRaises(module.PreflightError) as caught:
+            module.parse_selection({"decision": "selected",
+                                    "ids": ["skill:a", "skill:a"]}, ids)
+        self.assertEqual(caught.exception.code, "selection_invalid:duplicate_ids")
+        selection = module.parse_selection(
+            {"decision": "selected", "ids": ["skill:a", "capability:memory"]}, ids)
+        self.assertEqual([i.id for i in selection.items], ids)
+        self.assertTrue(all(i.required for i in selection.items))
 
 
 class LaunchBlockerTests(unittest.TestCase):

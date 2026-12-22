@@ -98,8 +98,10 @@ python3 unified-integration/scripts/registry.py map "buat dokumen word laporan k
 WAJIB jalankan consent gate dulu:
 
 ```bash
-bash unified-integration/scripts/consent-gate.sh "sales outreach" voice.wav user
-# exit 0 = approved, exit 1 = refused (lihat docs/SAFETY.md)
+bash unified-integration/scripts/consent-gate.sh "sales outreach" voice.wav
+# Wajib dijalankan dari terminal interaktif (konfirmasi dibaca dari /dev/tty).
+# exit 0 = approved, 1 = refused, 3 = denied (tanpa terminal; fail closed)
+# Lihat docs/SAFETY.md
 ```
 
 ### Selesai

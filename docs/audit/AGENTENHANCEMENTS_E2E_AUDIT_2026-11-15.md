@@ -186,7 +186,7 @@ Lingkungan: sandbox Linux, Python 3.12.16, dependensi lengkap; fixture terisolas
 | T13 | registry map bilingual | `registry.py map "buat dokumen word laporan keuangan"` / `"clean this excel spreadsheet"` | docx #1 (13), xlsx #1 (14) | 0 |
 | T14 | memory terisolasi | save/load/list/cleanup + lintas agent | nilai benar; load lintas agent gagal (terisolasi); db 0600 | 0/1 (sesuai desain) |
 | T15 | launch-agent | stub claude + agent tak dikenal | exec stub + env diekspor; unknown ditolak dengan pesan | 0/1 |
-| T16 | consent-gate EOF / "y" | `echo \| consent-gate.sh …` | **EOF → Refused exit 1** (dengan log); y → Approved exit 0 | 1/0 |
+| T16 | consent-gate EOF / "y" | `echo \| consent-gate.sh …` | **EOF → Refused exit 1** (dengan log); y → Approved exit 0 (superseded oleh ops-7: kini konfirmasi hanya dari /dev/tty; tanpa tty → Denied exit 3, `y` via pipe tidak lagi menyetujui) | 1/0 |
 | T17 | audit-trail.sh mcp-call | args benar | JSONL tertulis sesuai skema | 0 |
 | T18 | update-skills.sh | fixture | exit 0; 7 skip + 3 manual-warn; re-agregasi ulang (AE-04) | 0 |
 | T19 | CI riil (GitHub Actions) | GET API (read-only) | **22/22 failure**; run HEAD: 5 job gagal pra-step (AE-01) | n/a |

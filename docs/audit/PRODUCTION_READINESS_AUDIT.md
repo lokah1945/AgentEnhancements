@@ -60,7 +60,7 @@ Severity: **C**ritical / **H**igh / **M**edium / **L**ow.
 
 | ID | Sev | Status | Finding | Fix |
 |----|-----|--------|---------|-----|
-| P-09 | M | FIXED | `consent-gate.sh`: `read -r -p` under `set -euo pipefail` exits 1 on EOF (non-interactive/CI) before any audit-log entry - a crash indistinguishable from a refusal. | EOF now maps to an explicit refusal that is logged. |
+| P-09 | M | FIXED | `consent-gate.sh`: `read -r -p` under `set -euo pipefail` exits 1 on EOF (non-interactive/CI) before any audit-log entry - a crash indistinguishable from a refusal. | EOF now maps to an explicit refusal that is logged. Superseded by ops-7: confirmation is read only from /dev/tty; with no controlling terminal the gate denies (exit 3, logged) and stdin is never read. |
 | P-10 | M | FIXED | Generated registry trees (`by-agent/`, `by-category/<cat>/`) showed up as ~2,700 untracked files after running setup, inviting accidental commits of generated state. | `.gitignore` rules added (audited decision F-28 upheld: index committed, trees generated at setup). `git status` clean after setup. |
 | P-11 | M | FIXED | `dispatch.sh` matched `perf` as a substring, routing "perfect the UI" to the wrong plugin. | Word-boundary pattern `\bperf\b`; verified routing for perf/perfect/performance cases. |
 | P-12 | M | FIXED | Gemini CLI activation relied on `~/.gemini/config.yaml` (reference only). Gemini CLI actually loads `~/.gemini/GEMINI.md` as global context. | Marker-guarded section now written into `~/.gemini/GEMINI.md`; YAML kept as reference. |

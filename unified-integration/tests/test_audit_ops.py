@@ -9,6 +9,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import pty
+import select
 import shutil
 import subprocess
 import sys
@@ -272,6 +274,56 @@ class DispatchTests(unittest.TestCase):
         self.assertFalse([l for l in code if "declare -A" in l or "mapfile -t" in l])
 
 
+def run_on_pty(argv, answer, env, timeout=20, stdin_text=None):
+    """Run argv with a real controlling terminal (pty.fork = setsid + TIOCSCTTY).
+
+    `answer` is typed on the terminal once the prompt appears. `stdin_text`,
+    when given, is placed on fd 0 through a pipe to prove stdin is ignored.
+    Returns (exit_status, terminal_output).
+    """
+    import time
+    pid, master = pty.fork()
+    if pid == 0:
+        try:
+            if stdin_text is not None:
+                r, w = os.pipe()
+                os.write(w, stdin_text.encode())
+                os.close(w)
+                os.dup2(r, 0)
+            os.execve(argv[0], argv, env)
+        finally:
+            os._exit(127)
+    out = b""
+    sent = False
+    deadline = time.time() + timeout
+    status = None
+    while time.time() < deadline:
+        ready, _, _ = select.select([master], [], [], 0.2)
+        if ready:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                chunk = b""
+            if not chunk:
+                break
+            out += chunk
+            if not sent and b"(y/n)" in out:
+                os.write(master, answer.encode())
+                sent = True
+    while time.time() < deadline:
+        done, st = os.waitpid(pid, os.WNOHANG)
+        if done:
+            status = st
+            break
+        time.sleep(0.05)
+    os.close(master)
+    if status is None:
+        os.kill(pid, 9)
+        _, status = os.waitpid(pid, 0)
+        raise AssertionError("timeout; output=" + out.decode(errors="replace"))
+    return os.waitstatus_to_exitcode(status), out.decode(errors="replace")
+
+
 class ConsentGateTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="ae-consent-")
@@ -301,13 +353,61 @@ class ConsentGateTests(unittest.TestCase):
         env = dict(self.env, PATH=str(bindir))
         result = subprocess.run(
             [shutil.which("bash"), str(self.scripts / "consent-gate.sh"), "fixture", str(sample)],
-            input="", text=True, capture_output=True, env=env, timeout=20)
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            input="", text=True, capture_output=True, env=env, timeout=20,
+            start_new_session=True)
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         log = self.scripts.parent / "memory/audit/consent.jsonl"
         entry = json.loads(log.read_text().splitlines()[-1])
-        self.assertEqual(entry["decision"], "refused")
+        self.assertEqual(entry["decision"], "denied")
         self.assertRegex(entry["sample_sha256"], r"^[0-9a-f]{64}$")
-        self.assertEqual(entry["approval_channel"], "stdin")
+        self.assertEqual(entry["approval_channel"], "none")
+
+    # --- ops-7: confirmation only from the controlling terminal -------------
+    def gate(self, *args):
+        return [shutil.which("bash"), str(self.scripts / "consent-gate.sh"), *args]
+
+    def last_entry(self):
+        log = self.scripts.parent / "memory/audit/consent.jsonl"
+        return json.loads(log.read_text().splitlines()[-1])
+
+    def test_piped_y_without_tty_is_denied_and_logged(self):
+        result = subprocess.run(self.gate("fixture", "ref"), input="y\n", text=True,
+                                capture_output=True, env=self.env, timeout=20,
+                                start_new_session=True)
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("DENIED", result.stderr)
+        self.assertNotIn("Approved", result.stdout)
+        entry = self.last_entry()
+        self.assertEqual(entry["decision"], "denied")
+        self.assertEqual(entry["approval_channel"], "none")
+        self.assertEqual(entry["approver_tty"], "none")
+
+    def test_tty_y_is_approved(self):
+        code, out = run_on_pty(self.gate("fixture", "ref"), "y\n", self.env)
+        self.assertEqual(code, 0, out)
+        entry = self.last_entry()
+        self.assertEqual(entry["decision"], "approved")
+        self.assertEqual(entry["approval_channel"], "tty")
+        self.assertRegex(entry["approver_tty"], r"^/dev/")
+
+    def test_tty_n_is_refused(self):
+        code, out = run_on_pty(self.gate("fixture", "ref"), "n\n", self.env)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.last_entry()["decision"], "refused")
+
+    def test_stdin_y_never_approves_even_with_tty_present(self):
+        code, out = run_on_pty(self.gate("fixture", "ref"), "n\n", self.env, stdin_text="y\n")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.last_entry()["decision"], "refused")
+
+    def test_identity_is_os_user_and_label_is_only_an_annotation(self):
+        code, out = run_on_pty(self.gate("fixture", "ref", "root-admin-spoof"), "y\n", self.env)
+        self.assertEqual(code, 0, out)
+        entry = self.last_entry()
+        os_user = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(entry["approver"], os_user)
+        self.assertEqual(entry["approver_label"], "root-admin-spoof")
+        self.assertNotEqual(entry["approver"], "root-admin-spoof")
 
 
 class CatalogValidateTests(unittest.TestCase):

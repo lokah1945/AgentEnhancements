@@ -73,7 +73,9 @@ Use scripts/dispatch.sh for heuristic routing (see docs/ROUTER_POLICY.md).
 6. Audit: log every multimodal generation (video/voice/avatar) via
    scripts/audit-trail.sh video.
 7. Consent gate: voice cloning and personalized video require explicit user
-   confirmation via scripts/consent-gate.sh before the call. Refuse on silence.
+   confirmation via scripts/consent-gate.sh before the call. The gate reads
+   approval only from the controlling terminal; exit 1 (refused) or 3 (no
+   terminal, denied) means stop. Never pipe an answer to it. Refuse on silence.
 8. Clean-room discipline (replica-skill): rebuild functionality and UX patterns
    only; never copy code, assets, logos, trademarks, or private APIs.
 

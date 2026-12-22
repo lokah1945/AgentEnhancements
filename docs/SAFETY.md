@@ -46,11 +46,25 @@ Karena itu sejak 2026-11-15:
 #### Mekanisme
 
 ```bash
-bash unified-integration/scripts/consent-gate.sh "<purpose>" "<sample>" "<approver>"
+bash unified-integration/scripts/consent-gate.sh "<purpose>" "<sample>" ["<label>"]
 ```
 
-- exit 0 = approved, lanjut; exit 1 = refused, hentikan
-- log: `unified-integration/memory/audit/consent.jsonl`
+- Konfirmasi dibaca HANYA dari controlling terminal (`/dev/tty`), tidak pernah
+  dari stdin. Pipe `y`, heredoc, atau stdin TTY yang bukan `/dev/tty` tidak
+  dihitung sebagai persetujuan; agen pemanggil tidak bisa menyetujui dirinya
+  sendiri.
+- Tanpa controlling terminal (non-interaktif, pipe, CI, subprocess agen) gate
+  DENIED (fail closed), mencetak pesan jelas, dan mencatat denial.
+- Identitas approver = user OS (`id -un`) + nama tty, dicatat oleh script.
+  Argumen ketiga hanya label anotasi (`approver_label`), bukan identitas.
+- exit 0 = approved, lanjut; exit 1 = refused (jawaban selain y/Y atau EOF di
+  tty), hentikan; exit 2 = argumen tidak valid; exit 3 = denied karena tidak
+  ada terminal (hentikan; jangan coba menyetujui lewat stdin)
+- log: `unified-integration/memory/audit/consent.jsonl` (`decision`:
+  approved / refused / denied; `approval_channel`: tty / none; `approver`,
+  `approver_tty`, `approver_label`, `sample_sha256`, `timestamp`)
+- Pemanggil non-interaktif wajib menangani exit 1 dan 3 sebagai larangan
+  melanjutkan operasi sensitif, bukan sebagai error yang diabaikan.
 
 Ini helper eksplisit: pemanggil wajib menjalankan dan memeriksa exit code.
 Gateway tidak otomatis membungkus tool MCP eksternal dengan helper ini.

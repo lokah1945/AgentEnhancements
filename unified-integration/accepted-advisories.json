@@ -1,0 +1,11 @@
+{
+  "_comment": "Advisories pip_audit_gate.py tolerates in the hash-pinned Python locks. An entry holds only while no fixed release exists: once pip-audit reports a fix version, or the advisory no longer appears, the gate fails until the lock is upgraded and the entry is removed. Each entry needs a reachability reason backed by a regression test.",
+  "advisories": [
+    {
+      "package": "pillow",
+      "ids": ["GHSA-rr9w-vmjp-9cg9", "CVE-2026-137940"],
+      "reviewed": "2026-12-22",
+      "reason": "INT32_MIN / -1 overflow in PIL.ImageMath integer divide and modulo. No AgentEnhancements code imports ImageMath (vision-mcp uses Image, ImageChops and ImageStat only); test_dependency_audit_gate.PillowReachabilityTests enforces that."
+    }
+  ]
+}

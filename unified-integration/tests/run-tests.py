@@ -95,6 +95,7 @@ for mod in [
     "test_audit_native",
     "test_audit_observer",
     "test_audit_gateway",
+    "test_dependency_audit_gate",
     "test_audit_media",
     "test_pipeline_identity",
 ]:

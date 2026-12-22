@@ -173,8 +173,12 @@ class DependencyAuditTests(unittest.TestCase):
                 self.assertNotIn("continue-on-error", step)
 
     def test_scans_every_lock_file(self):
-        self.assertIn("-r unified-integration/requirements.txt", self.commands)
-        self.assertIn("--require-hashes", self.commands)
+        self.assertIn("unified-integration/scripts/pip_audit_gate.py", self.commands)
+        for lock in ("unified-integration/requirements.txt",
+                     "unified-integration/requirements-dev.txt"):
+            self.assertIn(f"{lock}\n", self.commands.replace(" \\\n", "\n"))
+        gate_src = (REPO_DIR / "unified-integration/scripts/pip_audit_gate.py").read_text()
+        self.assertIn('"--require-hashes"', gate_src)
         self.assertIn("cargo audit --file headroom/Cargo.lock", self.commands)
         self.assertIn("cargo audit --file ECC/ecc2/Cargo.lock", self.commands)
         dirs = {step.get("working-directory") for job in self.workflow["jobs"].values()

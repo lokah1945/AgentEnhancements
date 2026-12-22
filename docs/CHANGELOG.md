@@ -7,6 +7,21 @@ audience: all
 
 ## Changelog
 
+## 2026-12-22 - Dependency audit gate for unfixed advisories
+
+- `pip_audit_gate.py` runs pip-audit on both Python locks and fails on any
+  advisory not listed in `unified-integration/accepted-advisories.json`. A
+  listed advisory passes only while upstream has no fixed release; the gate
+  fails again once a fix ships or the advisory disappears.
+- Accepted: Pillow 13.0.0 GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940, ImageMath
+  integer overflow, no fixed release). No project code imports `ImageMath`;
+  `test_dependency_audit_gate` enforces that. Pillow 12.x is not an option:
+  it carries advisories fixed in 13.0.0.
+- `headroom/e2e/wrap/tools` overrides parse5 to 8.1.1 (GHSA for < 8.1.1).
+  The remaining tar, glob, minimatch and promzard alerts there are copies
+  bundled inside npm 12.2.3, which OpenClaw runs for plugin installs; no npm
+  release ships patched copies yet.
+
 ## 2026-12-22 - Runtime audit: OpenCode Code Mode, agent-browser, health
 
 Fixes for failures seen in real OpenCode and Claude Code sessions:

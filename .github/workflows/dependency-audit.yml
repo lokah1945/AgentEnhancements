@@ -16,6 +16,8 @@ on:
       - 'unified-integration/requirements*.txt'
       - 'unified-integration/requirements.in'
       - 'unified-integration/requirements-dev.in'
+      - 'unified-integration/accepted-advisories.json'
+      - 'unified-integration/scripts/pip_audit_gate.py'
       - 'mcp-servers/agent_browser/package*.json'
       - 'ECC/package-lock.json'
       - 'headroom/Cargo.lock'
@@ -26,6 +28,8 @@ on:
       - 'unified-integration/requirements*.txt'
       - 'unified-integration/requirements.in'
       - 'unified-integration/requirements-dev.in'
+      - 'unified-integration/accepted-advisories.json'
+      - 'unified-integration/scripts/pip_audit_gate.py'
       - 'mcp-servers/agent_browser/package*.json'
       - 'ECC/package-lock.json'
       - 'headroom/Cargo.lock'
@@ -79,18 +83,19 @@ jobs:
             unified-integration/requirements-dev.in
           sed '/^#/d' "$lock" | sed '/./,$!d' > "$RUNNER_TEMP/committed-dev.txt"
           diff -u "$RUNNER_TEMP/committed-dev.txt" "$RUNNER_TEMP/expected-dev.txt"
-      - name: Audit unified-integration/requirements-dev.txt
-        run: |
-          pip-audit --progress-spinner off --require-hashes --disable-pip \
-            -r unified-integration/requirements-dev.txt
-      - name: Audit unified-integration/requirements.txt
-        # The lock is fully pinned with hashes, so pip-audit resolves it
+      - name: Audit unified-integration/requirements.txt and requirements-dev.txt
+        # The locks are fully pinned with hashes, so pip-audit resolves them
         # without installing anything. The per-server requirements.txt files
         # under unified-integration/mcp-servers/ are unpinned ranges that the
         # runtime satisfies from this lock, so they are not audited separately.
+        # The gate runs pip-audit --require-hashes --disable-pip on both and
+        # fails on any advisory except one listed in
+        # unified-integration/accepted-advisories.json, and only while
+        # upstream has released no fix for it.
         run: |
-          pip-audit --progress-spinner off --require-hashes --disable-pip \
-            -r unified-integration/requirements.txt
+          python3 unified-integration/scripts/pip_audit_gate.py \
+            unified-integration/requirements.txt \
+            unified-integration/requirements-dev.txt
 
   node:
     name: npm audit (lock files)

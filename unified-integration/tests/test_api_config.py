@@ -496,17 +496,21 @@ class GatewayTests(unittest.TestCase):
                 self.assertNotIn("fixture_echo", gateway.tools(api.read_config()[0]))
                 self.assertTrue((await gateway.call_tool("fixture_echo", {})).isError)
                 edit(path, lambda d: d["mcp"]["fixture-mcp"]["command"].pop())
-                first = asyncio.create_task(gateway.call_tool("fixture_wait_for_release", {}))
+                # Calls run concurrently, bounded per backend. Fill every
+                # slot, then queue one more behind the full pool.
+                limit = module.EXTERNAL_CONCURRENCY
+                first = [asyncio.create_task(gateway.call_tool("fixture_wait_for_release", {}))
+                         for _ in range(limit)]
                 async with asyncio.timeout(5):
                     while not running.exists():
                         await asyncio.sleep(0.01)
                 queued = asyncio.create_task(gateway.call_tool("fixture_echo", {}))
                 async with asyncio.timeout(5):
-                    while len(worker.pending) < 2:
+                    while len(worker.pending) < limit + 1:
                         await asyncio.sleep(0.01)
                 edit(path, lambda d: d["api_keys"].update(FIXTURE_KEY=""))
                 release.touch()
-                await asyncio.wait_for(first, timeout=3)
+                await asyncio.wait_for(asyncio.gather(*first), timeout=3)
                 self.assertTrue((await asyncio.wait_for(queued, timeout=3)).isError)
                 edit(path, lambda d: d["api_keys"].update(FIXTURE_KEY="external-local-fixture"))
                 running.unlink()

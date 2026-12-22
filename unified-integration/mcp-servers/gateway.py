@@ -59,6 +59,41 @@ SEARCH_PROVIDERS = ("you", "tavily", "exa", "firecrawl", "newsapi", "serper")
 # busy backend reports "timeout" instead of blocking the whole health call.
 HEALTH_PROBE_TIMEOUT = 10.0
 
+# Hard deadline for the Mode 1 native selection tool (runs in a worker thread).
+SELECTION_TIMEOUT = 8.0
+# Built-in gateway tool names. Reserved so no backend can answer under them.
+HEALTH_TOOL = "ae_health"
+SELECTION_TOOL = "ae_select_capabilities"
+# Concurrent in-flight calls per external backend.
+EXTERNAL_CONCURRENCY = 4
+_PREFLIGHT_RETRY = 30.0
+_preflight_cache: dict[str, Any] = {"module": None, "failed_at": None}
+
+
+def preflight_module() -> Any | None:
+    """Lazily import adaptive_preflight; None (retried later) when unusable.
+
+    The Mode 1 selection tool is optional: a missing or broken module must
+    never take the gateway down, it only hides ae_select_capabilities.
+    """
+    module = _preflight_cache["module"]
+    if module is not None:
+        return module
+    failed_at = _preflight_cache["failed_at"]
+    if failed_at is not None and time.monotonic() - failed_at < _PREFLIGHT_RETRY:
+        return None
+    try:
+        import adaptive_preflight as module  # type: ignore[import-not-found]
+        if (getattr(module, "HOST_SELECTION_TOOL", None) != SELECTION_TOOL
+                or not callable(getattr(module, "host_selection", None))
+                or not callable(getattr(module, "host_selection_tool_definition", None))):
+            raise ImportError("adaptive_preflight lacks the host selection interface")
+    except Exception:  # noqa: BLE001 - optional capability
+        _preflight_cache["failed_at"] = time.monotonic()
+        return None
+    _preflight_cache["module"] = module
+    return module
+
 
 def external_fingerprint(settings: dict, config: dict) -> str:
     """Bind an external tool view to its launch command and mapped credentials."""
@@ -248,31 +283,44 @@ class External:
                                 if broken:
                                     self.queue.put_nowait(None)  # wake the loop
 
+                        slots = asyncio.Semaphore(EXTERNAL_CONCURRENCY)
+
                         try:
                             while not broken:
-                                item = await self.queue.get()
-                                if item is None:
-                                    break
-                                tool, arguments, result = item
-                                if result.done():
-                                    continue
-                                if not external_launch_current(
-                                    self.name, self.fingerprint, read_config()[0],
-                                ):
-                                    result.set_result(failed(
-                                        "External MCP configuration or credentials changed."
-                                    ))
-                                    continue
-                                # Calls stay serialized (one in flight at a time),
-                                # but cancelling the caller's future cancels the
-                                # call so a hung request frees the slot.
-                                task = asyncio.create_task(dispatch(tool, arguments, result))
-                                inflight.add(task)
-                                task.add_done_callback(inflight.discard)
-                                result.add_done_callback(
-                                    lambda fut, task=task: task.cancel() if fut.cancelled() else None
-                                )
-                                await asyncio.wait({task})
+                                await slots.acquire()
+                                released = False
+                                try:
+                                    item = await self.queue.get()
+                                    if item is None:
+                                        break
+                                    tool, arguments, result = item
+                                    if result.done():
+                                        continue
+                                    if not external_launch_current(
+                                        self.name, self.fingerprint, read_config()[0],
+                                    ):
+                                        result.set_result(failed(
+                                            "External MCP configuration or credentials changed."
+                                        ))
+                                        continue
+                                    # Calls run concurrently, bounded per backend by
+                                    # the semaphore (MCP sessions multiplex
+                                    # requests). Cancelling the caller's future
+                                    # cancels the call so a hung request frees
+                                    # its slot. A call that was queued behind a
+                                    # full pool is re-checked against the
+                                    # current key here, so revocation fails it.
+                                    task = asyncio.create_task(dispatch(tool, arguments, result))
+                                    task.add_done_callback(lambda _t: slots.release())
+                                    released = True
+                                    inflight.add(task)
+                                    task.add_done_callback(inflight.discard)
+                                    result.add_done_callback(
+                                        lambda fut, task=task: task.cancel() if fut.cancelled() else None
+                                    )
+                                finally:
+                                    if not released:
+                                        slots.release()
                         finally:
                             for task in list(inflight):
                                 task.cancel()
@@ -329,6 +377,7 @@ class Gateway:
         # the worker threads themselves, whatever happens on the asyncio side.
         self.thread_locks = {name: threading.Lock() for name in BUILTINS}
         self.health_timeout = HEALTH_PROBE_TIMEOUT
+        self.selection_timeout = SELECTION_TIMEOUT
         self.background: set[asyncio.Future] = set()
         self.signature = ""
         self.lock = asyncio.Lock()
@@ -399,7 +448,7 @@ class Gateway:
         server in one result).
         """
         result = {}
-        reserved = {"ae_health"} | {
+        reserved = {HEALTH_TOOL, SELECTION_TOOL} | {
             public_name(server, tool.name)
             for server, definitions in self.definitions.items()
             for tool in definitions
@@ -471,8 +520,71 @@ class Gateway:
                         "default": "",
                     }
                 result[tool.name] = (name, original.name, tool)
-        result["ae_health"] = ("__gateway__", "ae_health", self._health_tool())
+        result[HEALTH_TOOL] = ("__gateway__", HEALTH_TOOL, self._health_tool())
+        selection = self._selection_tool()
+        if selection is not None:
+            result[SELECTION_TOOL] = ("__gateway__", SELECTION_TOOL, selection)
         return result
+
+    def _selection_tool(self) -> types.Tool | None:
+        """The Mode 1 native selection tool, defined by adaptive_preflight.
+
+        Unlisted (not an error) when the module or its definition is unusable.
+        """
+        module = preflight_module()
+        if module is None:
+            return None
+        try:
+            doc = dict(module.host_selection_tool_definition())
+            doc["name"] = SELECTION_TOOL
+            schema = doc.get("inputSchema")
+            if not isinstance(schema, dict):
+                return None
+            tool = slim_schema(types.Tool.model_validate(doc))
+            jsonschema.Draft202012Validator.check_schema(tool.inputSchema)
+            return tool
+        except Exception:  # noqa: BLE001 - optional capability
+            return None
+
+    def _host_agent(self) -> str:
+        """The connected host's self-reported client name, or ""."""
+        try:
+            params = self.server.request_context.session.client_params
+            name = params.clientInfo.name
+            return name[:64] if isinstance(name, str) else ""
+        except Exception:  # noqa: BLE001 - no request context / client info
+            return ""
+
+    async def _run_selection(self, arguments: dict) -> types.CallToolResult:
+        """Run host_selection off the event loop under a hard deadline."""
+        config, _ = read_config()
+        tool = self.tools(config).get(SELECTION_TOOL)
+        module = preflight_module()
+        if tool is None or module is None:
+            return failed("Tool is unavailable in the current ui.api.json configuration.")
+        try:
+            jsonschema.validate(arguments, tool[2].inputSchema)
+        except jsonschema.ValidationError:
+            return failed("Arguments do not match this tool's currently available schema.")
+        agent = self._host_agent()
+        try:
+            outcome = await asyncio.wait_for(
+                asyncio.to_thread(module.host_selection, dict(arguments), agent=agent),
+                timeout=self.selection_timeout,
+            )
+        except asyncio.TimeoutError:
+            return failed("Capability selection timed out.")
+        except Exception:  # noqa: BLE001 - host_selection must not break the gateway
+            return failed("Capability selection failed.")
+        if not isinstance(outcome, dict):
+            return failed("Capability selection failed.")
+        if outcome.get("ok"):
+            text = outcome.get("context")
+            return types.CallToolResult(content=[types.TextContent(
+                type="text", text=redact(text if isinstance(text, str) else "", config))])
+        error = outcome.get("error")
+        return failed(redact(error, config) if isinstance(error, str) and error
+                      else "Capability selection failed.")
 
     def _health_tool(self) -> types.Tool:
         """One consolidated health tool replacing the per-server copies."""
@@ -574,6 +686,10 @@ class Gateway:
             worker = self.current_external(server, config)
             if worker is None:
                 return {"status": "unavailable"}
+            if not any(tool.name == "health" for tool in worker.tools):
+                # Most third-party servers have no health tool: do not call
+                # one. A live, initialized, current session is reachable.
+                return {"status": "ok"}
             response = await worker.call("health", {})
             text = "\n".join(
                 c.text for c in response.content if c.type == "text"
@@ -584,13 +700,6 @@ class Gateway:
                 payload = {}
             if not isinstance(payload, dict):
                 payload = {}
-            if "status" not in payload and not any(
-                    tool.name == "health" for tool in worker.tools):
-                # Most third-party servers have no health tool; an error from
-                # this probe says nothing about a connected backend that
-                # listed its tools, so do not turn it into a permanent
-                # "degraded".
-                return {"status": "ok"}
             payload = _redact_payload(payload, config)
             # Same redaction the call_tool path applies: external
             # MCPs may echo environment values in error text. Only
@@ -662,8 +771,10 @@ class Gateway:
     async def call_tool(self, name: str, arguments: dict) -> types.CallToolResult:
         """Gate stale names, validate current schemas, then execute the backend."""
         self.remember_session()
-        if name == "ae_health":
+        if name == HEALTH_TOOL:
             return await self._run_health()
+        if name == SELECTION_TOOL:
+            return await self._run_selection(arguments or {})
         try:
             config, _ = read_config()
             entry = self.tools(config).get(name)

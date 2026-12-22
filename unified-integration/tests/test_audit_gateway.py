@@ -413,16 +413,21 @@ class TestExternalWorker(_GatewayCase):
                 gw.types.TextContent(type="text", text=name)])
 
         async def body(worker):
-            hung = asyncio.ensure_future(worker.call("hang", {"delay": 30}))
+            # Fill every concurrent slot with hung calls, queue one behind them.
+            hung = [asyncio.ensure_future(worker.call("hang", {"delay": 30}))
+                    for _ in range(gw.EXTERNAL_CONCURRENCY)]
             await asyncio.sleep(0.2)
             queued = asyncio.ensure_future(worker.call("ping", {}))
             await asyncio.sleep(0.1)
-            self.assertFalse(queued.done())  # still serialized behind the hung call
-            hung.cancel()
-            await asyncio.gather(hung, return_exceptions=True)
+            self.assertFalse(queued.done())  # pool is full
+            hung[0].cancel()  # cancelling a caller frees its slot
+            await asyncio.gather(hung[0], return_exceptions=True)
             after = await asyncio.wait_for(queued, timeout=3)
             self.assertEqual(after.content[0].text, "ping")
             self.assertIn("hang", cancelled)
+            for call in hung[1:]:
+                call.cancel()
+            await asyncio.gather(*hung[1:], return_exceptions=True)
 
         self.run_worker(self.fake_session(call_tool), body)
 

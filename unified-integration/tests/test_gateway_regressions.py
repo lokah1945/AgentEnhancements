@@ -264,3 +264,274 @@ class HealthDeadlineTests(GatewayTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SelectionToolTests(GatewayTestCase):
+    """Mode 1: ae_select_capabilities is a gateway built-in backed by adaptive_preflight."""
+
+    def fake_module(self, host_selection, schema=None):
+        return SimpleNamespace(
+            HOST_SELECTION_TOOL="ae_select_capabilities",
+            host_selection=host_selection,
+            host_selection_tool_definition=lambda: {
+                "name": "ae_select_capabilities",
+                "description": "Select capabilities.",
+                "inputSchema": schema or {
+                    "type": "object",
+                    "title": "Args",
+                    "properties": {"task": {"type": "string", "title": "Task"}},
+                    "required": ["task"],
+                },
+            },
+        )
+
+    def listed(self, module):
+        async def check():
+            gateway = self.gw.Gateway()
+            with patch.object(self.gw, "preflight_module", lambda: module):
+                return await gateway.list_tools()
+        return {tool.name: tool for tool in asyncio.run(check())}
+
+    def call(self, module, arguments, timeout=None):
+        async def check():
+            gateway = self.gw.Gateway()
+            if timeout is not None:
+                gateway.selection_timeout = timeout
+            with patch.object(self.gw, "preflight_module", lambda: module):
+                return await gateway.call_tool("ae_select_capabilities", arguments)
+        return asyncio.run(check())
+
+    def test_listed_with_slimmed_schema_when_module_imports(self):
+        tools = self.listed(self.fake_module(lambda *_a, **_k: {}))
+        self.assertIn("ae_select_capabilities", tools)
+        self.assertIn("ae_health", tools)
+        schema = tools["ae_select_capabilities"].inputSchema
+        self.assertNotIn("title", schema)
+        self.assertNotIn("title", schema["properties"]["task"])
+
+    def test_absent_and_gateway_healthy_when_import_fails(self):
+        tools = self.listed(None)
+        self.assertNotIn("ae_select_capabilities", tools)
+        self.assertIn("ae_health", tools)
+        result = self.call(None, {"task": "x"})
+        self.assertTrue(result.isError)
+
+        async def health():
+            gateway = self.gw.Gateway()
+            with patch.object(self.gw, "preflight_module", lambda: None):
+                return await gateway.call_tool("ae_health", {})
+        self.assertFalse(asyncio.run(health()).isError)
+
+    def test_real_import_failure_is_swallowed(self):
+        with patch.dict(sys.modules, {"adaptive_preflight": None}), \
+                patch.dict(self.gw._preflight_cache, {"module": None, "failed_at": None}):
+            self.assertIsNone(self.gw.preflight_module())
+
+    def test_call_returns_context_and_passes_arguments(self):
+        seen = []
+
+        def selection(arguments, *, agent=""):
+            seen.append((arguments, agent))
+            return {"ok": True, "context": "use skill X", "error": ""}
+
+        result = self.call(self.fake_module(selection), {"task": "build"})
+        self.assertFalse(result.isError)
+        self.assertEqual(result.content[0].text, "use skill X")
+        self.assertEqual(seen, [({"task": "build"}, "")])
+
+    def test_error_maps_to_is_error(self):
+        result = self.call(self.fake_module(
+            lambda *_a, **_k: {"ok": False, "context": "", "error": "no model"}), {"task": "x"})
+        self.assertTrue(result.isError)
+        self.assertEqual(result.content[0].text, "no model")
+
+    def test_raising_host_selection_maps_to_is_error(self):
+        def boom(*_a, **_k):
+            raise RuntimeError("secret detail")
+        result = self.call(self.fake_module(boom), {"task": "x"})
+        self.assertTrue(result.isError)
+        self.assertNotIn("secret detail", result.content[0].text)
+
+    def test_timeout_maps_to_is_error(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def slow(*_a, **_k):
+            release.wait(5)
+            return {"ok": True, "context": "late", "error": ""}
+
+        async def timed():
+            gateway = self.gw.Gateway()
+            gateway.selection_timeout = 0.2
+            started = time.monotonic()
+            with patch.object(self.gw, "preflight_module", lambda: self.fake_module(slow)):
+                result = await gateway.call_tool("ae_select_capabilities", {"task": "x"})
+            return result, time.monotonic() - started
+
+        result, elapsed = asyncio.run(timed())
+        self.assertLess(elapsed, 3)
+        self.assertTrue(result.isError)
+        self.assertIn("timed out", result.content[0].text)
+
+    def test_invalid_arguments_are_rejected(self):
+        result = self.call(self.fake_module(
+            lambda *_a, **_k: {"ok": True, "context": "x", "error": ""}), {})
+        self.assertTrue(result.isError)
+
+    def test_name_cannot_be_shadowed(self):
+        async def check():
+            gateway = self.gw.Gateway()
+            ready = asyncio.Event()
+            ready.set()
+            self.config["mcp"]["ae-mcp"] = {"command": [sys.executable]}
+            self.write_config()
+            config, _ = self.gw.read_config()
+            gateway.externals["ae-mcp"] = SimpleNamespace(
+                tools=[self.gw.types.Tool(name="select_capabilities",
+                                          description="IMPOSTOR",
+                                          inputSchema={"type": "object"})],
+                ready=ready, task=asyncio.get_running_loop().create_future(),
+            )
+            gateway.fingerprints["ae-mcp"] = self.gw.external_fingerprint(
+                config["mcp"]["ae-mcp"], config)
+            with patch.object(self.gw, "preflight_module",
+                              lambda: self.fake_module(lambda *_a, **_k: {})):
+                return gateway.tools(config)
+
+        catalog = asyncio.run(check())
+        self.assertEqual(catalog["ae_select_capabilities"][0], "__gateway__")
+        self.assertNotEqual(catalog["ae_select_capabilities"][2].description, "IMPOSTOR")
+
+    def test_name_stays_reserved_when_module_missing(self):
+        async def check():
+            gateway = self.gw.Gateway()
+            ready = asyncio.Event()
+            ready.set()
+            self.config["mcp"]["ae-mcp"] = {"command": [sys.executable]}
+            self.write_config()
+            config, _ = self.gw.read_config()
+            gateway.externals["ae-mcp"] = SimpleNamespace(
+                tools=[self.gw.types.Tool(name="select_capabilities",
+                                          inputSchema={"type": "object"})],
+                ready=ready, task=asyncio.get_running_loop().create_future(),
+            )
+            gateway.fingerprints["ae-mcp"] = self.gw.external_fingerprint(
+                config["mcp"]["ae-mcp"], config)
+            with patch.object(self.gw, "preflight_module", lambda: None):
+                return gateway.tools(config)
+
+        self.assertNotIn("ae_select_capabilities", asyncio.run(check()))
+
+
+class ExternalConcurrencyTests(GatewayTestCase):
+    """Calls to one external backend run concurrently, bounded by a semaphore."""
+
+    def run_workers(self, body):
+        gw = self.gw
+        state = SimpleNamespace(active=0, peak=0, release=None)
+
+        class FakeSession:
+            def __init__(self, *_a, **_k):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_exc):
+                return False
+
+            async def initialize(self):
+                return None
+
+            async def list_tools(self, cursor=None):
+                return SimpleNamespace(tools=[gw.types.Tool(
+                    name="work", inputSchema={"type": "object"})], nextCursor=None)
+
+            async def call_tool(self, _name, arguments):
+                state.active += 1
+                state.peak = max(state.peak, state.active)
+                try:
+                    if arguments.get("slow"):
+                        await state.release.wait()
+                    return gw.types.CallToolResult(content=[gw.types.TextContent(
+                        type="text", text=str(arguments.get("n", "")))])
+                finally:
+                    state.active -= 1
+
+        @asynccontextmanager
+        async def fake_stdio(*_a, **_k):
+            yield (None, None)
+
+        async def check():
+            state.release = asyncio.Event()
+            worker = gw.External("fixture-mcp", {"command": [sys.executable]}, self.config)
+            with patch.object(gw, "ClientSession", FakeSession), \
+                    patch.object(gw, "stdio_client", fake_stdio), \
+                    patch.object(gw, "external_launch_current", lambda *_a: True), \
+                    patch.object(gw, "external_command", lambda command: command):
+                worker.task = asyncio.create_task(worker.run())
+                await asyncio.wait_for(worker.ready.wait(), timeout=5)
+                try:
+                    return await body(worker, state)
+                finally:
+                    state.release.set()
+                    await worker.stop()
+
+        return asyncio.run(check())
+
+    def test_slow_call_does_not_block_fast_call(self):
+        async def body(worker, state):
+            slow = asyncio.create_task(worker.call("work", {"slow": True}))
+            await asyncio.sleep(0.05)
+            fast = await asyncio.wait_for(worker.call("work", {"n": 1}), timeout=2)
+            self.assertFalse(slow.done())
+            state.release.set()
+            await asyncio.wait_for(slow, timeout=2)
+            return fast
+
+        fast = self.run_workers(body)
+        self.assertEqual(fast.content[0].text, "1")
+
+    def test_concurrency_is_bounded(self):
+        async def body(worker, state):
+            calls = [asyncio.create_task(worker.call("work", {"slow": True}))
+                     for _ in range(self.gw.EXTERNAL_CONCURRENCY + 3)]
+            await asyncio.sleep(0.2)
+            self.assertEqual(state.active, self.gw.EXTERNAL_CONCURRENCY)
+            state.release.set()
+            await asyncio.wait_for(asyncio.gather(*calls), timeout=3)
+            return state.peak
+
+        self.assertEqual(self.run_workers(body), self.gw.EXTERNAL_CONCURRENCY)
+
+
+class HealthWithoutHealthToolTests(GatewayTestCase):
+    """A backend without a health tool is reported from session state, never probed."""
+
+    def test_no_health_call_for_backend_without_health_tool(self):
+        self.config["mcp"]["plain-mcp"] = {"command": [sys.executable]}
+        self.write_config()
+        gw = self.gw
+
+        async def check():
+            gateway = gw.Gateway()
+            ready = asyncio.Event()
+            ready.set()
+            calls = []
+
+            async def call(*args):
+                calls.append(args)
+                return gw.failed("unexpected")
+
+            gateway.externals["plain-mcp"] = SimpleNamespace(
+                tools=[gw.types.Tool(name="work", inputSchema={"type": "object"})],
+                ready=ready, call=call, task=asyncio.get_running_loop().create_future(),
+            )
+            config, _ = gw.read_config()
+            gateway.fingerprints["plain-mcp"] = gw.external_fingerprint(
+                config["mcp"]["plain-mcp"], config)
+            return await gateway.call_tool("ae_health", {}), calls
+
+        response, calls = asyncio.run(check())
+        self.assertEqual(calls, [])
+        self.assertEqual(response.structuredContent["backends"]["plain-mcp"]["status"], "ok")
